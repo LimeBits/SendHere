@@ -38,5 +38,47 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<!-- Finder 右键 → 服务 → 发送到 SendHere。NSMessage 指向 AppDelegate 上
+	     的同名 selector；没有这一条，服务项不会出现。 -->
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>发送到 SendHere</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>shareFilesToSendHere</string>
+			<key>NSPortName</key>
+			<string>SendHere</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>NSFilenamesPboardType</string>
+				<string>public.file-url</string>
+			</array>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.item</string>
+			</array>
+		</dict>
+	</array>
+	<!-- 声明为任意文件的备用打开方式：右键「打开方式」里能看到 SendHere，
+	     也能把文件拖到 Dock 图标上。Alternate 表示不抢默认打开程序。 -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>任意文件</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

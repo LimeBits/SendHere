@@ -481,6 +481,7 @@ class _SendHereHomeState extends State<SendHereHome>
   static const _updateChannel = MethodChannel('sendhere/update');
   static const _conversationDropChannel =
       MethodChannel('sendhere/conversation_drop');
+  static const _shareIntakeChannel = MethodChannel('sendhere/share_intake');
   Timer? _updateTimer;
   bool _checkingUpdate = false;
 
@@ -502,6 +503,21 @@ class _SendHereHomeState extends State<SendHereHome>
         await _checkForUpdate(manual: true);
       }
     });
+    if (Platform.isMacOS) {
+      _shareIntakeChannel.setMethodCallHandler((call) async {
+        if (call.method != 'intake') return;
+        final paths = (call.arguments as List<dynamic>? ?? const [])
+            .whereType<String>()
+            .toList();
+        await _promptShareTarget(paths);
+      });
+      // Native holds shared files until this arrives; without it a cold launch
+      // from Finder's 服务 menu would hand over paths no handler receives.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _shareIntakeChannel.invokeMethod<void>('ready');
+      });
+    }
     _loadInitialState().whenComplete(() async {
       LaunchLog.mark('state.loaded: peers=${_connectedPeers.length} '
           'history=${_history.items.length}');
@@ -1451,6 +1467,69 @@ class _SendHereHomeState extends State<SendHereHome>
     }
     LaunchLog.mark('camera: captured $path');
     await _sendSelectedMobileFiles([path]);
+  }
+
+  /// Files arrived from outside the app: Finder's 服务 menu, 「打开方式」,
+  /// or a drop onto the Dock icon.
+  ///
+  /// The only open question here is which device, because the files were
+  /// already chosen in Finder. Picking a device switches to that conversation
+  /// and sends immediately, so the transfer shows up where the user will
+  /// look for it rather than waiting for a second send press.
+  Future<void> _promptShareTarget(List<String> paths) async {
+    if (paths.isEmpty || !mounted) return;
+    LaunchLog.mark('share: intake ${paths.length} file(s)');
+    final peers = _connectedPeers.values.toList()
+      ..sort((a, b) {
+        if (a.online != b.online) return a.online ? -1 : 1;
+        return b.lastSeenAt.compareTo(a.lastSeenAt);
+      });
+    final target = await showDialog<String>(
+      context: context,
+      builder: (context) => _ShareTargetDialog(paths: paths, peers: peers),
+    );
+    if (target == null || !mounted) return;
+    await _selectPeer(target);
+    await _sendSharedFiles(target, paths);
+  }
+
+  /// Sends shared files straight out instead of through the composer's
+  /// pending list.
+  ///
+  /// Sharing from Finder is a complete instruction — the files were picked
+  /// and then the device was picked — so it must not also flush whatever was
+  /// half-written in that conversation, and it must work even if the user
+  /// never opened the composer.
+  Future<void> _sendSharedFiles(String peerId, List<String> paths) async {
+    final device = _connectedPeers[peerId];
+    final outboxDirectory = _outboxDirectory;
+    if (device == null || outboxDirectory == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('这台设备现在收不到文件，请确认它还在线')),
+        );
+      }
+      return;
+    }
+    for (final path in paths) {
+      try {
+        final item = await _outboxFileItem(
+          Outbox.newId(), peerId, device.name, path, outboxDirectory);
+        await _outbox.add(item);
+        if (mounted) {
+          setState(() => _events.insert(0, _eventForOutbox(item)));
+        }
+      } catch (error, stack) {
+        // One unreadable file must not swallow the rest of the selection.
+        LaunchLog.error('share: failed to queue $path', error, stack);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('无法发送 ${path.split(Platform.pathSeparator).last}：$error')),
+          );
+        }
+      }
+    }
+    unawaited(_deliverOutbox(peerId));
   }
 
   Future<void> _sendSelectedMobileFiles(List<String> paths) async {
@@ -3108,6 +3187,168 @@ class _UnreadBadge extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Device picker shown after files are shared into SendHere from outside.
+///
+/// It answers one question and leaves — no confirm button after the device is
+/// chosen, because the choice is the confirmation. Offline devices stay in the
+/// list, greyed out: hiding them would look like they had been deleted, and
+/// "打开那台设备" is the thing the user needs to be told to do.
+class _ShareTargetDialog extends StatelessWidget {
+  const _ShareTargetDialog({required this.paths, required this.peers});
+
+  final List<String> paths;
+  final List<_PeerDevice> peers;
+
+  @override
+  Widget build(BuildContext context) {
+    final onlineCount = peers.where((peer) => peer.online).length;
+    final summary = paths.length == 1
+        ? paths.single.split(Platform.pathSeparator).last
+        : '${paths.length} 个文件';
+    return Dialog(
+      backgroundColor: SendHereColors.card,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: SizedBox(
+        width: 380,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 14),
+              child: Row(children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: SendHereColors.brandSoft,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(Icons.ios_share_rounded,
+                      size: 19, color: SendHereColors.brandText),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('发送到哪台设备',
+                          style: TextStyle(
+                              fontSize: 15, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 2),
+                      Text(summary,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 12, color: SendHereColors.sub)),
+                    ],
+                  ),
+                ),
+              ]),
+            ),
+            const Divider(height: 1, thickness: 0.5, color: SendHereColors.line),
+            if (onlineCount == 0)
+              const Padding(
+                padding: EdgeInsets.fromLTRB(24, 26, 24, 26),
+                child: Text(
+                  '没有在线的设备\n先在另一台设备上打开 SendHere，同一个 Wi-Fi 下会自动连上。',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      fontSize: 13, height: 1.6, color: SendHereColors.sub),
+                ),
+              )
+            else
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 300),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
+                  itemCount: peers.length,
+                  itemBuilder: (context, index) {
+                    final device = peers[index];
+                    return _ShareTargetRow(
+                      device: device,
+                      select: device.online
+                          ? () => Navigator.of(context).pop(device.id)
+                          : null,
+                    );
+                  },
+                ),
+              ),
+            const Divider(height: 1, thickness: 0.5, color: SendHereColors.line),
+            Align(
+              alignment: Alignment.centerRight,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(8, 6, 10, 8),
+                child: TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  style: TextButton.styleFrom(
+                    foregroundColor: SendHereColors.sub,
+                    textStyle: const TextStyle(fontSize: 13),
+                  ),
+                  child: const Text('取消'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ShareTargetRow extends StatelessWidget {
+  const _ShareTargetRow({required this.device, required this.select});
+
+  final _PeerDevice device;
+  final VoidCallback? select;
+
+  @override
+  Widget build(BuildContext context) {
+    final reachable = select != null;
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: select,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        child: Row(children: [
+          Opacity(
+            opacity: reachable ? 1 : 0.45,
+            child: _DeviceAvatar(
+              phone: _DeviceTile._looksLikePhone(device.name),
+              online: device.online,
+              unreadCount: 0,
+              ringColor: SendHereColors.card,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              device.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+                color: reachable ? SendHereColors.ink : SendHereColors.sub,
+              ),
+            ),
+          ),
+          Text(
+            reachable ? '在线' : '不在线',
+            style: TextStyle(
+              fontSize: 12,
+              color: reachable ? SendHereColors.brandText : SendHereColors.sub,
+            ),
+          ),
+        ]),
       ),
     );
   }

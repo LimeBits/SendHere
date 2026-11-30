@@ -157,12 +157,86 @@ final class StatusBarController: NSObject {
   }
 }
 
+/// Files handed to SendHere from outside the app: Finder's 服务 menu, the
+/// 「打开方式」 item, and a drop onto the Dock icon all end up here.
+///
+/// Paths are held rather than forwarded immediately. None of those entry
+/// points waits for Flutter to start, so on a cold launch the event arrives
+/// before the engine has built the channel and anything sent then would be
+/// dropped on the floor. The queue is flushed once Dart reports it is ready.
+final class ShareIntake {
+  static let shared = ShareIntake()
+
+  private var channel: FlutterMethodChannel?
+  private var pending: [String] = []
+
+  func attach(_ channel: FlutterMethodChannel) {
+    self.channel = channel
+  }
+
+  func accept(paths: [String]) {
+    guard !paths.isEmpty else { return }
+    pending.append(contentsOf: paths)
+    flushIfReady()
+  }
+
+  func markReady() {
+    flushIfReady()
+  }
+
+  private func flushIfReady() {
+    guard let channel = channel, !pending.isEmpty else { return }
+    let paths = pending
+    pending = []
+    // Sharing from Finder is an explicit "show me this in SendHere", so the
+    // window comes forward before the device picker appears.
+    StatusBarController.shared.showMainWindow()
+    channel.invokeMethod("intake", arguments: paths)
+  }
+}
+
 @main
 class AppDelegate: FlutterAppDelegate {
   override func applicationDidFinishLaunching(_ notification: Notification) {
     super.applicationDidFinishLaunching(notification)
     StatusBarController.shared.install()
     addCheckForUpdatesMenuItem()
+    // Registers this object as the handler for the 服务 menu item declared in
+    // Info.plist. Without the provider the item appears in Finder and does
+    // nothing when chosen.
+    NSApp.servicesProvider = self
+    NSUpdateDynamicServices()
+  }
+
+  /// Picked from Finder's 服务 menu (右键 → 服务 → 发送到 SendHere).
+  ///
+  /// The signature is fixed by AppKit: the menu item names this selector in
+  /// Info.plist, and the pasteboard carries the selected files. Failures are
+  /// reported back through `error` so Finder shows them, rather than the item
+  /// silently doing nothing.
+  @objc func shareFilesToSendHere(
+    _ pboard: NSPasteboard,
+    userData: String,
+    error: AutoreleasingUnsafeMutablePointer<NSString>
+  ) {
+    let urls = pboard.readObjects(
+      forClasses: [NSURL.self],
+      options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    let paths = urls.filter(\.isFileURL).map(\.path)
+    guard !paths.isEmpty else {
+      error.pointee = "没有找到可以发送的文件" as NSString
+      return
+    }
+    ShareIntake.shared.accept(paths: paths)
+  }
+
+  /// A drop on the Dock icon, or 「打开方式 → SendHere」. Both arrive as open
+  /// requests; App Sandbox already grants read access to files the user opened
+  /// this way, so the paths are passed straight through.
+  override func application(_ application: NSApplication, open urls: [URL]) {
+    let paths = urls.filter(\.isFileURL).map(\.path)
+    guard !paths.isEmpty else { return }
+    ShareIntake.shared.accept(paths: paths)
   }
 
   /// Adds "检查更新…" under the app menu, just after "关于 SendHere".

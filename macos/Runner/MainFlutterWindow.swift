@@ -343,6 +343,20 @@ class MainFlutterWindow: NSWindow {
     UpdateMenuBridge.shared.channel = FlutterMethodChannel(
       name: "sendhere/update", binaryMessenger: flutterViewController.engine.binaryMessenger)
 
+    // Files shared from outside the app. Native keeps them queued until Dart
+    // answers "ready" — see ShareIntake.
+    let shareIntakeChannel = FlutterMethodChannel(
+      name: "sendhere/share_intake", binaryMessenger: flutterViewController.engine.binaryMessenger)
+    ShareIntake.shared.attach(shareIntakeChannel)
+    shareIntakeChannel.setMethodCallHandler { call, result in
+      guard call.method == "ready" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      ShareIntake.shared.markReady()
+      result(nil)
+    }
+
     conversationDropChannel = FlutterMethodChannel(
       name: "sendhere/conversation_drop", binaryMessenger: flutterViewController.engine.binaryMessenger)
     containerController.dropView.onFilesDropped = { [weak self] paths in

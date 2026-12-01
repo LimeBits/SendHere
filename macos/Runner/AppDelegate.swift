@@ -169,6 +169,7 @@ final class ShareIntake {
 
   private var channel: FlutterMethodChannel?
   private var pending: [String] = []
+  private var dartReady = false
 
   func attach(_ channel: FlutterMethodChannel) {
     self.channel = channel
@@ -181,11 +182,12 @@ final class ShareIntake {
   }
 
   func markReady() {
+    dartReady = true
     flushIfReady()
   }
 
   private func flushIfReady() {
-    guard let channel = channel, !pending.isEmpty else { return }
+    guard dartReady, let channel = channel, !pending.isEmpty else { return }
     let paths = pending
     pending = []
     // Sharing from Finder is an explicit "show me this in SendHere", so the

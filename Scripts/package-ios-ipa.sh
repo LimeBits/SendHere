@@ -14,7 +14,7 @@ VERSION="$(grep '^version:' "${ROOT_DIR}/pubspec.yaml" | awk '{print $2}' | cut 
 BUILD="$(grep '^version:' "${ROOT_DIR}/pubspec.yaml" | awk '{print $2}' | cut -d+ -f2)"
 STAMP="$(date '+%Y%m%d-%H%M')"
 IPA_PATH="${DIST_DIR}/${APP_NAME}-${VERSION}-build${BUILD}-${STAMP}.ipa"
-WORK_DIR="${ROOT_DIR}/build/ios/ipa-payload"
+WORK_DIR="${ROOT_DIR}/build/ios/ipa-payload-${BUILD}-${STAMP}-$$"
 APP_PATH="${WORK_DIR}/Payload/${APP_NAME}.app"
 ENTITLEMENTS_PATH="${ROOT_DIR}/build/ios/sendhere-entitlements.plist"
 
@@ -28,7 +28,7 @@ mkdir -p "${DIST_DIR}"
 printf '→ Building iOS release app...\n'
 (cd "${ROOT_DIR}" && flutter build ios --release --no-codesign)
 
-rm -rf "${WORK_DIR}"
+# Use an isolated staging directory instead of deleting the previous payload.
 mkdir -p "${WORK_DIR}/Payload"
 cp -R "${ROOT_DIR}/build/ios/iphoneos/Runner.app" "${APP_PATH}"
 cp "${PROFILE_PATH}" "${APP_PATH}/embedded.mobileprovision"
@@ -41,7 +41,24 @@ plutil -replace application-identifier -string "${TEAM_ID}.${BUNDLE_ID}" "${ENTI
 plutil -replace keychain-access-groups -xml "<array><string>${TEAM_ID}.${BUNDLE_ID}</string></array>" "${ENTITLEMENTS_PATH}"
 
 printf '→ Signing IPA with development certificate...\n'
-codesign --force --deep --sign "${SIGNING_IDENTITY}" \
+# Each embedded extension is a separate executable with its own identifier.
+# Sign inside-out; --deep on the containing app alone uses the wrong app ID.
+for FRAMEWORK in "${APP_PATH}"/Frameworks/*.framework; do
+  [[ -d "${FRAMEWORK}" ]] || continue
+  codesign --force --sign "${SIGNING_IDENTITY}" "${FRAMEWORK}"
+done
+for EXTENSION in "${APP_PATH}"/PlugIns/*.appex; do
+  [[ -d "${EXTENSION}" ]] || continue
+  EXTENSION_ID="$(plutil -extract CFBundleIdentifier raw "${EXTENSION}/Info.plist")"
+  EXTENSION_ENTITLEMENTS="${ROOT_DIR}/build/ios/${EXTENSION_ID}.entitlements.plist"
+  cp "${ENTITLEMENTS_PATH}" "${EXTENSION_ENTITLEMENTS}"
+  plutil -replace application-identifier -string "${TEAM_ID}.${EXTENSION_ID}" "${EXTENSION_ENTITLEMENTS}"
+  plutil -replace keychain-access-groups -xml "<array><string>${TEAM_ID}.${EXTENSION_ID}</string></array>" "${EXTENSION_ENTITLEMENTS}"
+  cp "${PROFILE_PATH}" "${EXTENSION}/embedded.mobileprovision"
+  codesign --force --sign "${SIGNING_IDENTITY}" --entitlements "${EXTENSION_ENTITLEMENTS}" "${EXTENSION}"
+  codesign --verify --strict "${EXTENSION}"
+done
+codesign --force --sign "${SIGNING_IDENTITY}" \
   --entitlements "${ENTITLEMENTS_PATH}" "${APP_PATH}"
 codesign --verify --deep --strict --verbose=2 "${APP_PATH}"
 

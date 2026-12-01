@@ -31,7 +31,13 @@ fi
 
 if [[ -n "${SIGNING_IDENTITY}" ]]; then
   printf '→ Signing app with %s\n' "${SIGNING_IDENTITY}"
-  codesign --force --deep --options runtime --sign "${SIGNING_IDENTITY}" "${APP_PATH}"
+  # Preserve the extension's sandbox/network entitlements when re-signing.
+  for EXTENSION in "${APP_PATH}"/Contents/PlugIns/*.appex; do
+    [[ -d "${EXTENSION}" ]] || continue
+    codesign --force --options runtime --sign "${SIGNING_IDENTITY}" \
+      --entitlements "${ROOT_DIR}/macos/ShareExtension/ShareExtension.entitlements" "${EXTENSION}"
+  done
+  codesign --force --deep --options runtime --preserve-metadata=entitlements --sign "${SIGNING_IDENTITY}" "${APP_PATH}"
   codesign --verify --deep --strict --verbose=2 "${APP_PATH}"
 else
   printf 'warning: no Developer ID signing identity configured; this DMG may be blocked by Gatekeeper.\n' >&2

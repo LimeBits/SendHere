@@ -30,7 +30,12 @@ printf '→ Building iOS release app...\n'
 
 # Use an isolated staging directory instead of deleting the previous payload.
 mkdir -p "${WORK_DIR}/Payload"
-cp -R "${ROOT_DIR}/build/ios/iphoneos/Runner.app" "${APP_PATH}"
+mkdir -p "${APP_PATH}"
+# Xcode incremental builds can leave a retired .appex in Runner.app. iOS now
+# imports documents into the containing app, so never ship that old direct
+# sender alongside the new Open In / Copy to entry.
+rsync -a --exclude='/PlugIns/SendHereShare.appex' \
+  "${ROOT_DIR}/build/ios/iphoneos/Runner.app/" "${APP_PATH}/"
 cp "${PROFILE_PATH}" "${APP_PATH}/embedded.mobileprovision"
 
 security cms -D -i "${PROFILE_PATH}" 2>/dev/null |

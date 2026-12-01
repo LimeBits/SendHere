@@ -5,6 +5,12 @@ import UserNotifications
 class SceneDelegate: FlutterSceneDelegate {
   private var documentController: UIDocumentInteractionController?
   private var notificationAuthorizationRequested = false
+  private var importStore: DocumentImportStore?
+  private var importChannel: FlutterMethodChannel?
+  private var dartImportReady = false
+  private var inFlightImportID: String?
+  private var pausedImportID: String?
+  private var pendingImportError: String?
 
   override func scene(
     _ scene: UIScene,
@@ -13,6 +19,8 @@ class SceneDelegate: FlutterSceneDelegate {
   ) {
     sendHereLaunchBreadcrumb("native: scene willConnect")
     super.scene(scene, willConnectTo: session, options: connectionOptions)
+    // A cold document import arrives here, not in openURLContexts.
+    acceptImportedFiles(connectionOptions.urlContexts.map(\.url).filter(\.isFileURL))
 
     DispatchQueue.main.async { [weak self] in
       self?.configureChannels()
@@ -22,6 +30,20 @@ class SceneDelegate: FlutterSceneDelegate {
 
   private func configureChannels() {
     guard let controller = window?.rootViewController as? FlutterViewController else { return }
+
+    let channel = FlutterMethodChannel(
+      name: "sendhere/share_intake", binaryMessenger: controller.binaryMessenger)
+    importChannel = channel
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "ready" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      self?.dartImportReady = true
+      result(nil)
+      DispatchQueue.main.async { self?.flushImportedFiles() }
+    }
+    presentImportErrorIfNeeded()
 
     let deviceNameChannel = FlutterMethodChannel(
       name: "sendhere/device_name", binaryMessenger: controller.binaryMessenger)
@@ -115,6 +137,83 @@ class SceneDelegate: FlutterSceneDelegate {
         from: view.bounds, in: view, animated: true)
       result(nil)
     }
+  }
+
+  override func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+    let files = URLContexts.map(\.url).filter(\.isFileURL)
+    if files.isEmpty {
+      super.scene(scene, openURLContexts: URLContexts)
+      return
+    }
+    acceptImportedFiles(files)
+  }
+
+  private func documentImportStore() throws -> DocumentImportStore {
+    if let store = importStore { return store }
+    let support = try FileManager.default.url(for: .applicationSupportDirectory,
+      in: .userDomainMask, appropriateFor: nil, create: true)
+    let store = try DocumentImportStore(root: support.appendingPathComponent("DocumentImports", isDirectory: true))
+    importStore = store
+    return store
+  }
+
+  private func acceptImportedFiles(_ urls: [URL]) {
+    guard !urls.isEmpty else { return }
+    do {
+      let store = try documentImportStore()
+      let batch = try store.stage(urls.sorted { $0.path < $1.path })
+      sendHereLaunchBreadcrumb("import: staged \(batch.relativeFiles.count) file(s), batch=\(batch.id)")
+      flushImportedFiles()
+    } catch {
+      sendHereLaunchBreadcrumb("import: failed \(error.localizedDescription)")
+      pendingImportError = error.localizedDescription
+      presentImportErrorIfNeeded()
+    }
+  }
+
+  private func flushImportedFiles() {
+    guard dartImportReady, inFlightImportID == nil, let channel = importChannel else { return }
+    do {
+      let store = try documentImportStore()
+      guard let batch = store.batches.first(where: { $0.id != pausedImportID }) else { return }
+      inFlightImportID = batch.id
+      sendHereLaunchBreadcrumb("import: handoff \(batch.relativeFiles.count) file(s) to main app")
+      channel.invokeMethod("intake", arguments: store.paths(for: batch)) { [weak self] reply in
+        guard let self = self else { return }
+        self.inFlightImportID = nil
+        guard let receipt = reply as? [String: Any] else {
+          self.pausedImportID = batch.id
+          sendHereLaunchBreadcrumb("import: no outbox acknowledgement; preserving batch")
+          return
+        }
+        let paths = receipt["queuedPaths"] as? [String] ?? []
+        let cancelled = receipt["cancelled"] as? Bool ?? false
+        do {
+          try store.acknowledge(id: batch.id, archivedPaths: paths, cancelled: cancelled)
+          sendHereLaunchBreadcrumb("import: queued=\(paths.count), cancelled=\(cancelled)")
+          if store.batches.contains(where: { $0.id == batch.id }) {
+            self.pausedImportID = batch.id
+          }
+          self.flushImportedFiles()
+        } catch {
+          self.pausedImportID = batch.id
+          self.pendingImportError = error.localizedDescription
+          self.presentImportErrorIfNeeded()
+        }
+      }
+    } catch {
+      pendingImportError = error.localizedDescription
+      presentImportErrorIfNeeded()
+    }
+  }
+
+  private func presentImportErrorIfNeeded() {
+    guard let message = pendingImportError, let controller = window?.rootViewController,
+          controller.presentedViewController == nil else { return }
+    pendingImportError = nil
+    let alert = UIAlertController(title: "无法导入文件", message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "知道了", style: .default))
+    controller.present(alert, animated: true)
   }
 
   private func notificationPermissionStatus(completion: @escaping (String) -> Void) {

@@ -482,6 +482,8 @@ class _SendHereHomeState extends State<SendHereHome>
   static const _conversationDropChannel =
       MethodChannel('sendhere/conversation_drop');
   static const _shareIntakeChannel = MethodChannel('sendhere/share_intake');
+  final _sharePeers = ValueNotifier<List<_PeerDevice>>([]);
+  Future<void> _shareIntakeTail = Future<void>.value();
   Timer? _updateTimer;
   bool _checkingUpdate = false;
 
@@ -503,19 +505,23 @@ class _SendHereHomeState extends State<SendHereHome>
         await _checkForUpdate(manual: true);
       }
     });
-    if (Platform.isMacOS) {
+    if (Platform.isMacOS || Platform.isIOS) {
       _shareIntakeChannel.setMethodCallHandler((call) async {
-        if (call.method != 'intake') return;
+        if (call.method != 'intake') return null;
         final paths = (call.arguments as List<dynamic>? ?? const [])
             .whereType<String>()
             .toList();
-        await _promptShareTarget(paths);
-      });
-      // Native holds shared files until this arrives; without it a cold launch
-      // from Finder's 服务 menu would hand over paths no handler receives.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        _shareIntakeChannel.invokeMethod<void>('ready');
+        // Keep separate open-file requests from stacking device dialogs.
+        final receipt = Completer<Map<String, dynamic>>();
+        _shareIntakeTail = _shareIntakeTail.then((_) async {
+          try {
+            receipt.complete(await _promptShareTarget(paths));
+          } catch (error, stack) {
+            LaunchLog.error('import: handoff failed', error, stack);
+            receipt.completeError(error, stack);
+          }
+        });
+        return receipt.future;
       });
     }
     _loadInitialState().whenComplete(() async {
@@ -526,6 +532,19 @@ class _SendHereHomeState extends State<SendHereHome>
       LaunchLog.mark('permissions.ready');
       await _startServer();
       LaunchLog.mark('server.up');
+      if (Platform.isMacOS || Platform.isIOS) {
+        // Imports must wait for saved state, outbox and the normal device
+        // identity/server, not merely the first rendered frame.
+        await WidgetsBinding.instance.endOfFrame;
+        if (mounted) {
+          try {
+            await _shareIntakeChannel.invokeMethod<void>('ready');
+            LaunchLog.mark('import: main app ready');
+          } catch (error, stack) {
+            LaunchLog.error('import: native bridge unavailable', error, stack);
+          }
+        }
+      }
       unawaited(_checkForUpdate());
       _updateTimer = Timer.periodic(_updateCheckInterval, (_) {
         unawaited(_checkForUpdate());
@@ -810,6 +829,7 @@ class _SendHereHomeState extends State<SendHereHome>
   }
 
   Future<void> _saveRecentDevices() async {
+    if (mounted) _refreshSharePeers();
     final preferences = await SharedPreferences.getInstance();
     await preferences.setString(
         _recentDevicesKey,
@@ -1476,21 +1496,44 @@ class _SendHereHomeState extends State<SendHereHome>
   /// already chosen in Finder. Picking a device switches to that conversation
   /// and sends immediately, so the transfer shows up where the user will
   /// look for it rather than waiting for a second send press.
-  Future<void> _promptShareTarget(List<String> paths) async {
-    if (paths.isEmpty || !mounted) return;
-    LaunchLog.mark('share: intake ${paths.length} file(s)');
-    final peers = _connectedPeers.values.toList()
+  void _refreshSharePeers() {
+    _sharePeers.value = _connectedPeers.values.toList()
       ..sort((a, b) {
         if (a.online != b.online) return a.online ? -1 : 1;
         return b.lastSeenAt.compareTo(a.lastSeenAt);
       });
+  }
+
+  Future<Map<String, dynamic>> _promptShareTarget(List<String> paths) async {
+    if (paths.isEmpty || !mounted) {
+      return {'cancelled': false, 'queuedPaths': <String>[]};
+    }
+    LaunchLog.mark('import: main app received ${paths.length} file(s)');
+    _refreshSharePeers();
     final target = await showDialog<String>(
       context: context,
-      builder: (context) => _ShareTargetDialog(paths: paths, peers: peers),
+      builder: (context) => ValueListenableBuilder<List<_PeerDevice>>(
+        valueListenable: _sharePeers,
+        builder: (_, peers, __) => _ShareTargetDialog(paths: paths, peers: peers),
+      ),
     );
-    if (target == null || !mounted) return;
+    if (!mounted) return {'cancelled': false, 'queuedPaths': <String>[]};
+    if (target == null) {
+      LaunchLog.mark('import: user cancelled');
+      return {'cancelled': true, 'queuedPaths': <String>[]};
+    }
     await _selectPeer(target);
-    await _sendSharedFiles(target, paths);
+    if (Platform.isIOS || Platform.isAndroid) {
+      setState(() => _showMobileConversation = true);
+    }
+    final queued = await _sendSharedFiles(target, paths);
+    LaunchLog.mark('import: outbox queued ${queued.length}/${paths.length} file(s), peer=$target');
+    if (mounted && queued.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('已加入发送队列，发送进度见当前会话'),
+      ));
+    }
+    return {'cancelled': false, 'queuedPaths': queued};
   }
 
   /// Sends shared files straight out instead of through the composer's
@@ -1500,7 +1543,7 @@ class _SendHereHomeState extends State<SendHereHome>
   /// and then the device was picked — so it must not also flush whatever was
   /// half-written in that conversation, and it must work even if the user
   /// never opened the composer.
-  Future<void> _sendSharedFiles(String peerId, List<String> paths) async {
+  Future<List<String>> _sendSharedFiles(String peerId, List<String> paths) async {
     final device = _connectedPeers[peerId];
     final outboxDirectory = _outboxDirectory;
     if (device == null || outboxDirectory == null) {
@@ -1509,13 +1552,15 @@ class _SendHereHomeState extends State<SendHereHome>
           const SnackBar(content: Text('这台设备现在收不到文件，请确认它还在线')),
         );
       }
-      return;
+      return [];
     }
+    final queued = <String>[];
     for (final path in paths) {
       try {
         final item = await _outboxFileItem(
           Outbox.newId(), peerId, device.name, path, outboxDirectory);
         await _outbox.add(item);
+        queued.add(path);
         if (mounted) {
           setState(() => _events.insert(0, _eventForOutbox(item)));
         }
@@ -1530,6 +1575,7 @@ class _SendHereHomeState extends State<SendHereHome>
       }
     }
     unawaited(_deliverOutbox(peerId));
+    return queued;
   }
 
   Future<void> _sendSelectedMobileFiles(List<String> paths) async {
@@ -2007,6 +2053,8 @@ class _SendHereHomeState extends State<SendHereHome>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _conversationDropChannel.setMethodCallHandler(null);
+    _shareIntakeChannel.setMethodCallHandler(null);
+    _sharePeers.dispose();
     _updateChannel.setMethodCallHandler(null);
     _updateTimer?.cancel();
     _tailscaleReconnectTimer?.cancel();

@@ -25,6 +25,14 @@ final class ShareSession: NSObject, NetServiceBrowserDelegate, NetServiceDelegat
   private var workspace: URL?
   private var closed = false
   private var failures: [String] = []
+  private var identitySocket: URLSessionWebSocketTask?
+  private lazy var senderID: String = {
+    let key = "share-sender-id"
+    let defaults = UserDefaults.standard
+    let id = defaults.string(forKey: key) ?? UUID().uuidString
+    defaults.set(id, forKey: key)
+    return id
+  }()
   private lazy var network: URLSession = {
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = 30
@@ -195,9 +203,67 @@ final class ShareSession: NSObject, NetServiceBrowserDelegate, NetServiceDelegat
           self.fail("连接失败：\(error?.localizedDescription ?? "对方未返回有效会话")。请确认对方 App 在前台。")
           return
         }
-        self.upload(index: 0, peer: peer, token: token, senderName: senderName)
+        self.registerIdentity(peer: peer, token: token, senderName: senderName)
       }
     }.resume()
+  }
+
+  /// Uploading with an arbitrary device ID alone stores a file but does not
+  /// create a visible conversation in existing receivers. Register via the
+  /// same WebSocket identify message as a browser before starting uploads.
+  /// Keep this socket alive until the share sheet closes, so its conversation
+  /// stays available while the receiver processes incoming file events.
+  private func registerIdentity(peer: SharePeer, token: String, senderName: String) {
+    var components = URLComponents(url: peer.baseURL, resolvingAgainstBaseURL: false)!
+    components.scheme = "ws"
+    components.path = "/ws"
+    components.queryItems = [URLQueryItem(name: "token", value: token)]
+    guard let url = components.url else {
+      fail("无法建立共享会话，请重新选择设备。")
+      return
+    }
+    identitySocket?.cancel(with: .normalClosure, reason: nil)
+    let socket = network.webSocketTask(with: url)
+    identitySocket = socket
+    socket.resume()
+    let payload: [String: Any] = [
+      "type": "identify", "id": senderID,
+      "name": senderName + " · 共享", "agent": "系统共享"
+    ]
+    let message = String(data: try! JSONSerialization.data(withJSONObject: payload), encoding: .utf8)!
+    socket.send(.string(message)) { [weak self] error in
+      DispatchQueue.main.async {
+        guard let self = self, !self.closed else { return }
+        guard error == nil else {
+          self.fail("建立共享会话失败：\(error!.localizedDescription)。文件尚未发送。")
+          return
+        }
+        // A round trip verifies the socket is live after identify has been
+        // written. Do not treat obtaining an upload token as a connection.
+        socket.sendPing { [weak self] error in
+          DispatchQueue.main.async {
+            guard let self = self, !self.closed else { return }
+            guard error == nil else {
+              self.fail("共享会话已断开，文件尚未发送。请重试。")
+              return
+            }
+            self.receiveIdentityMessages(socket)
+            self.upload(index: 0, peer: peer, token: token, senderName: senderName)
+          }
+        }
+      }
+    }
+  }
+
+  private func receiveIdentityMessages(_ socket: URLSessionWebSocketTask) {
+    socket.receive { [weak self] result in
+      DispatchQueue.main.async {
+        guard let self = self, !self.closed else { return }
+        if case .success = result { self.receiveIdentityMessages(socket) }
+        // A failure is handled by the upload's HTTP error path. Never replace
+        // an already-confirmed transfer result with a late socket close.
+      }
+    }
   }
 
   private func upload(index: Int, peer: SharePeer, token: String, senderName: String) {
@@ -216,11 +282,7 @@ final class ShareSession: NSObject, NetServiceBrowserDelegate, NetServiceDelegat
     request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
     request.setValue(token, forHTTPHeaderField: "x-sendhere-token")
     request.setValue(Self.encode(senderName + " · 共享"), forHTTPHeaderField: "x-sendhere-client-name")
-    let key = "share-sender-id"
-    let defaults = UserDefaults.standard
-    let id = defaults.string(forKey: key) ?? UUID().uuidString
-    defaults.set(id, forKey: key)
-    request.setValue(id, forHTTPHeaderField: "x-sendhere-device-id")
+    request.setValue(senderID, forHTTPHeaderField: "x-sendhere-device-id")
     request.setValue(Self.encode(files[index].lastPathComponent), forHTTPHeaderField: "x-sendhere-file-name")
     network.uploadTask(with: request, fromFile: files[index]) { [weak self] data, response, error in
       DispatchQueue.main.async {
@@ -251,6 +313,7 @@ final class ShareSession: NSObject, NetServiceBrowserDelegate, NetServiceDelegat
     closed = true
     browser.stop()
     services.forEach { $0.stop() }
+    identitySocket?.cancel(with: .normalClosure, reason: nil)
     network.invalidateAndCancel()
     // Only remove files owned by this invocation, never provider originals.
     if let workspace = workspace { try? FileManager.default.removeItem(at: workspace) }

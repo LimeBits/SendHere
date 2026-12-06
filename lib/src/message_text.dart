@@ -26,9 +26,31 @@ class MessageTextState extends State<MessageText> {
     SelectionChangedCause.keyboard,
   };
 
+  final _focusNode = FocusNode(debugLabel: 'MessageText');
+
   TextSelection? _userRange;
   TextSelection? _rangeAtRightClick;
   bool _selectAllPending = false;
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant MessageText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.clearSelectionToken != oldWidget.clearSelectionToken) {
+      // Let `SelectableText` run its own focus-loss cleanup as well as the
+      // keyed rebuild below. Some builds keep the highlight painted even
+      // after the widget is recreated with a collapsed selection.
+      _focusNode.unfocus();
+      _userRange = null;
+      _rangeAtRightClick = null;
+      _selectAllPending = false;
+    }
+  }
 
   void _onSelectionChanged(
       TextSelection selection, SelectionChangedCause? cause) {
@@ -78,6 +100,7 @@ class MessageTextState extends State<MessageText> {
         child: SelectableText(
           widget.text,
           key: ValueKey(widget.clearSelectionToken),
+          focusNode: _focusNode,
           onSelectionChanged: _onSelectionChanged,
           contextMenuBuilder: _buildContextMenu,
         ),

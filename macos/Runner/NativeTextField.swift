@@ -21,6 +21,7 @@ final class SendHereTextView: NSTextView {
   var onFilesDropped: (([String]) -> Void)?
   var onFileDragActiveChanged: ((Bool) -> Void)?
   var onPasted: (() -> Void)?
+  var onFocused: (() -> Void)?
 
   /// Set while `super.paste` runs. The delegate uses it to know that the
   /// coming text change is a paste and must hand keyboard focus back: Flutter
@@ -29,6 +30,18 @@ final class SendHereTextView: NSTextView {
   private(set) var isPasting = false
 
   override var acceptsFirstResponder: Bool { true }
+
+  /// Flutter does not put the AppKit platform view in its focus tree, so
+  /// clicking the native editor leaves a `SelectableText` in the message list
+  /// as Flutter's primary focus and its blue highlight stays painted. Tell
+  /// Dart whenever the real editor takes focus so it can clear that selection.
+  override func becomeFirstResponder() -> Bool {
+    let became = super.becomeFirstResponder()
+    if became {
+      onFocused?()
+    }
+    return became
+  }
 
   override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
     guard !droppedFilePaths(from: sender).isEmpty else {
@@ -224,10 +237,14 @@ final class NativeTextView: NSObject, NSTextViewDelegate {
     let onPasted: () -> Void = { [weak self] in
       self?.channel.invokeMethod("pasted", arguments: nil)
     }
+    let onFocused: () -> Void = { [weak self] in
+      self?.channel.invokeMethod("focused", arguments: nil)
+    }
     textView.registerForDraggedTypes([.fileURL, .URL])
     textView.onFilesDropped = onFilesDropped
     textView.onFileDragActiveChanged = onFileDragActiveChanged
     textView.onPasted = onPasted
+    textView.onFocused = onFocused
     scrollView.registerForDraggedTypes([.fileURL, .URL])
     scrollView.onFilesDropped = onFilesDropped
     scrollView.onFileDragActiveChanged = onFileDragActiveChanged

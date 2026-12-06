@@ -38,6 +38,7 @@ class NativeTextField extends StatefulWidget {
     required this.composeItems,
     this.height,
     this.onPasted,
+    this.onFocused,
   });
 
   final ValueChanged<String> onChanged;
@@ -46,6 +47,12 @@ class NativeTextField extends StatefulWidget {
   final ValueChanged<List<NativeComposeItem>> onComposeChanged;
   final ValueChanged<double> onContentHeightChanged;
   final VoidCallback? onPasted;
+
+  /// Called when the editor takes keyboard focus, so the conversation can
+  /// drop a stale selection from a message bubble. The macOS native view is
+  /// outside Flutter's focus tree and reports this over its method channel;
+  /// the mobile field watches its `FocusNode` instead.
+  final VoidCallback? onFocused;
   final String initialText;
   final List<NativeComposeItem> composeItems;
 
@@ -91,6 +98,11 @@ class NativeTextFieldState extends State<NativeTextField> {
   void initState() {
     super.initState();
     _mobileController.text = widget.initialText;
+    _mobileFocusNode.addListener(_handleMobileFocusChanged);
+  }
+
+  void _handleMobileFocusChanged() {
+    if (_mobileFocusNode.hasFocus) widget.onFocused?.call();
   }
 
   Future<void> clear() async {
@@ -156,6 +168,8 @@ class NativeTextFieldState extends State<NativeTextField> {
           widget.onSubmitted('');
         case 'pasted':
           widget.onPasted?.call();
+        case 'focused':
+          widget.onFocused?.call();
         case 'filesDropped':
           final paths = (call.arguments as List<dynamic>? ?? const [])
               .whereType<String>()
@@ -203,6 +217,7 @@ class NativeTextFieldState extends State<NativeTextField> {
 
   @override
   void dispose() {
+    _mobileFocusNode.removeListener(_handleMobileFocusChanged);
     _mobileController.dispose();
     _mobileFocusNode.dispose();
     super.dispose();

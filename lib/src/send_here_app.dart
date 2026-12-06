@@ -4238,6 +4238,10 @@ class _ConversationPanelState extends State<_ConversationPanel> {
 
   void _clearMessageSelection() {
     if (!mounted) return;
+    // A `SelectableText` clears its own selection when its Flutter focus node
+    // loses focus. The macOS editor is an AppKit view outside that focus tree,
+    // so explicitly drop Flutter focus as well as rebuilding the bubbles.
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _messageSelectionToken++);
   }
 
@@ -4383,6 +4387,7 @@ class _ConversationPanelState extends State<_ConversationPanel> {
           LaunchLog.mark('input: paste');
           _focusInput();
         },
+        onFocused: _clearMessageSelection,
         onChanged: (value) {
           widget.controller.text = value;
           widget.onDraftChanged(value);

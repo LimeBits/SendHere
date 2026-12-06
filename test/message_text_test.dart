@@ -1,5 +1,6 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:send_here/src/message_text.dart';
@@ -103,6 +104,27 @@ void main() {
     expect(find.byIcon(Icons.delete_outline), findsNothing);
     final label = tester.widget<Text>(find.text('删除'));
     expect(label.style?.color, const Color(0xFFFA5151));
+  });
+
+  testWidgets('overlay labels are regular undecorated with roomier rows',
+      (tester) async {
+    await _pump(tester);
+    final box = tester.getRect(find.byType(EditableText));
+    await _rightClick(tester, box.centerLeft + const Offset(4, 0));
+
+    final rows = <Rect>[];
+    for (final label in ['复制', '删除']) {
+      final text = find.text(label);
+      final rendered = tester.renderObject<RenderParagraph>(text);
+      final style = rendered.text.style!;
+      expect(style.fontWeight, FontWeight.w400);
+      expect(style.decoration, TextDecoration.none);
+      final row = find.ancestor(
+          of: text, matching: find.byType(AnimatedContainer)).first;
+      rows.add(tester.getRect(row));
+    }
+    expect(rows.first.height, 42);
+    expect(rows.last.top - rows.first.bottom, 4);
   });
 
   testWidgets('menu rows get a rounded hover fill', (tester) async {

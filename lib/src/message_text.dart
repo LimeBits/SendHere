@@ -139,6 +139,7 @@ class MessageTextState extends State<MessageText> {
             label: '复制',
             onPressed: () => unawaited(_copyRange(selection)),
           ),
+          const SizedBox(height: 4),
           _ContextMenuItem(
             label: '删除',
             destructive: true,
@@ -281,7 +282,7 @@ class _ContextMenuItemState extends State<_ContextMenuItem> {
         onTap: widget.onPressed,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 80),
-          height: 38,
+          height: 42,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           alignment: Alignment.centerLeft,
           decoration: BoxDecoration(
@@ -290,8 +291,16 @@ class _ContextMenuItemState extends State<_ContextMenuItem> {
           ),
           child: Text(
             widget.label,
+            // This toolbar is built in an Overlay, outside the page's
+            // Material text defaults. Never inherit Flutter's fallback style
+            // (bold text with yellow double underlines).
             style: TextStyle(
+              inherit: false,
               fontSize: 15,
+              fontWeight: FontWeight.w400,
+              fontStyle: FontStyle.normal,
+              decoration: TextDecoration.none,
+              height: 1.3,
               color: _hovered
                   ? Colors.white
                   : (widget.destructive

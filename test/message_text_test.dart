@@ -93,6 +93,19 @@ void main() {
     expect(_selection(tester).isCollapsed, isTrue);
   });
 
+  testWidgets('delete is a filled red button with a trash icon', (tester) async {
+    await _pump(tester);
+    final box = tester.getRect(find.byType(EditableText));
+    await _rightClick(tester, box.centerLeft + const Offset(4, 0));
+
+    final icon = find.byIcon(Icons.delete_outline);
+    expect(icon, findsOneWidget);
+    final button = tester.widget<Material>(find
+        .ancestor(of: icon, matching: find.byType(Material))
+        .first);
+    expect(button.color, const Color(0xFFFA5151));
+  });
+
   testWidgets('delete menu item asks the parent to delete', (tester) async {
     var deleted = 0;
     await _pump(tester, onDelete: () => deleted++);

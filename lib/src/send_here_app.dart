@@ -4157,6 +4157,11 @@ class _ConversationPanelState extends State<_ConversationPanel> {
   /// survives rebuilds without reading the controller during layout.
   bool _draftHasText = false;
   double _composeHeight = _minimumComposeHeight;
+
+  /// Bumped whenever the composer takes focus back. The key change makes
+  /// `SelectableText` in the bubbles rebuild without its old selection, so a
+  /// copied message doesn't stay highlighted while a new one is typed.
+  int _messageSelectionToken = 0;
   static const _backGestureEdgeWidth = 56.0;
   static const _backGestureDistance = 42.0;
   bool _startedAtLeadingEdge = false;
@@ -4231,12 +4236,19 @@ class _ConversationPanelState extends State<_ConversationPanel> {
     _nativeFieldKey.currentState?.unfocus();
   }
 
+  void _clearMessageSelection() {
+    if (!mounted) return;
+    setState(() => _messageSelectionToken++);
+  }
+
   void _focusInput() {
+    _clearMessageSelection();
     WidgetsBinding.instance
         .addPostFrameCallback((_) => _nativeFieldKey.currentState?.focus());
   }
 
   void _submit(String value) {
+    LaunchLog.mark('input: submit ${value.length} chars');
     developer.log('Submitting ${value.length} characters',
         name: 'SendHere.Input');
     widget.controller.text = value;
@@ -4247,6 +4259,9 @@ class _ConversationPanelState extends State<_ConversationPanel> {
     // AppKit platform views can retain their drawing after Flutter clears the
     // draft. Clear the currently mounted NSTextView directly as well.
     _nativeFieldKey.currentState?.clear();
+    // Keep typing in the same place after a send, and drop any stale selection
+    // left in the message list from before the copy/paste.
+    _focusInput();
   }
 
   /// Desktop composer: a bordered box with the tall multi-line field on top
@@ -4364,6 +4379,10 @@ class _ConversationPanelState extends State<_ConversationPanel> {
           _focusInput();
         },
         onComposeChanged: widget.replacePendingCompose,
+        onPasted: () {
+          LaunchLog.mark('input: paste');
+          _focusInput();
+        },
         onChanged: (value) {
           widget.controller.text = value;
           widget.onDraftChanged(value);
@@ -4483,6 +4502,7 @@ class _ConversationPanelState extends State<_ConversationPanel> {
                         itemCount: messages.length,
                         itemBuilder: (_, index) => _MessageBubble(
                           event: messages[index],
+                          clearSelectionToken: _messageSelectionToken,
                           cancelOutboxItem: widget.cancelOutboxItem,
                           retryOutboxItem: widget.retryOutboxItem,
                         ),
@@ -4495,7 +4515,14 @@ class _ConversationPanelState extends State<_ConversationPanel> {
             // changed the widget identity above the AppKitView on every
             // rebuild, which tore down and recreated the native NSTextView and
             // left it unable to accept mouse clicks.
-            mobileComposer ? _mobileComposer() : _desktopComposer(),
+            Listener(
+              // Taking the composer back from a selected message also clears
+              // that message's highlight. Without this the old text stayed
+              // painted while the user typed the copy of it below.
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: (_) => _clearMessageSelection(),
+              child: mobileComposer ? _mobileComposer() : _desktopComposer(),
+            ),
           ]),
         ),
       ),
@@ -4582,10 +4609,12 @@ class _SendKey extends StatelessWidget {
 class _MessageBubble extends StatelessWidget {
   const _MessageBubble({
     required this.event,
+    required this.clearSelectionToken,
     required this.cancelOutboxItem,
     required this.retryOutboxItem,
   });
   final TransferEvent event;
+  final int clearSelectionToken;
   final ValueChanged<String> cancelOutboxItem;
   final ValueChanged<String> retryOutboxItem;
 
@@ -4716,7 +4745,8 @@ class _MessageBubble extends StatelessWidget {
                             ),
                           ],
                         ])
-                      : MessageText(event.text ?? ''),
+                      : MessageText(event.text ?? '',
+                          clearSelectionToken: clearSelectionToken),
                 ),
               ),
               const SizedBox(height: 3),

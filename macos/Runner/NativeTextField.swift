@@ -20,6 +20,13 @@ private func droppedFilePaths(from sender: NSDraggingInfo) -> [String] {
 final class SendHereTextView: NSTextView {
   var onFilesDropped: (([String]) -> Void)?
   var onFileDragActiveChanged: ((Bool) -> Void)?
+  var onPasted: (() -> Void)?
+
+  /// Set while `super.paste` runs. The delegate uses it to know that the
+  /// coming text change is a paste and must hand keyboard focus back: Flutter
+  /// rebuilds the composer in response to that change, which can leave the
+  /// window's first responder away from the editor.
+  private(set) var isPasting = false
 
   override var acceptsFirstResponder: Bool { true }
 
@@ -65,6 +72,10 @@ final class SendHereTextView: NSTextView {
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
     let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
     if flags == [.command], event.charactersIgnoringModifiers?.lowercased() == "v" {
+      // This view can receive the key equivalent without being the window's
+      // first responder. Paste into it, then make it the responder so the
+      // following Return still reaches `doCommandBy` and sends the message.
+      window?.makeFirstResponder(self)
       paste(nil)
       return true
     }
@@ -80,12 +91,25 @@ final class SendHereTextView: NSTextView {
     let hasText = pasteboard.canReadObject(forClasses: [NSString.self], options: nil)
     let fileOptions: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
     let hasFileURL = !((pasteboard.readObjects(forClasses: [NSURL.self], options: fileOptions) as? [URL]) ?? []).isEmpty
+    onPasted?()
     if !hasText && !hasFileURL, let png = Self.pngData(from: pasteboard),
        let path = Self.writeTemporaryImage(png) {
       onFilesDropped?([path])
+      window?.makeFirstResponder(self)
       return
     }
+    isPasting = true
     super.paste(sender)
+    isPasting = false
+    // `composeChanged` makes Flutter rebuild the composer. Reassert the
+    // responder after that work settles; otherwise the caret disappears and
+    // Return goes to the Flutter view instead of sending the pasted text.
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      if self.window?.firstResponder !== self {
+        self.window?.makeFirstResponder(self)
+      }
+    }
   }
 
   private static func pngData(from pasteboard: NSPasteboard) -> Data? {
@@ -197,9 +221,13 @@ final class NativeTextView: NSObject, NSTextViewDelegate {
       guard let container = self?.scrollView.window?.contentView as? ConversationDropView else { return }
       container.setComposerDropActive(active)
     }
+    let onPasted: () -> Void = { [weak self] in
+      self?.channel.invokeMethod("pasted", arguments: nil)
+    }
     textView.registerForDraggedTypes([.fileURL, .URL])
     textView.onFilesDropped = onFilesDropped
     textView.onFileDragActiveChanged = onFileDragActiveChanged
+    textView.onPasted = onPasted
     scrollView.registerForDraggedTypes([.fileURL, .URL])
     scrollView.onFilesDropped = onFilesDropped
     scrollView.onFileDragActiveChanged = onFileDragActiveChanged
@@ -249,6 +277,11 @@ final class NativeTextView: NSObject, NSTextViewDelegate {
         result(self.textView.string)
       case "focus":
         self.textView.window?.makeFirstResponder(self.textView)
+        result(nil)
+      case "unfocus":
+        if self.textView.window?.firstResponder === self.textView {
+          self.textView.window?.makeFirstResponder(nil)
+        }
         result(nil)
       default:
         result(FlutterMethodNotImplemented)
@@ -421,7 +454,10 @@ final class NativeTextView: NSObject, NSTextViewDelegate {
         textView.insertNewlineIgnoringFieldEditor(nil)
         return true
       }
-      channel.invokeMethod("submit", arguments: "")
+      // Send the editor's own state. Relying on a previously delivered
+      // `composeChanged` made Return a no-op when that one update was skipped
+      // during a paste-triggered rebuild.
+      channel.invokeMethod("submit", arguments: serializeCompose())
       return true
     }
     return false

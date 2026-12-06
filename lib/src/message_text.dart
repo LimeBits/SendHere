@@ -6,8 +6,14 @@ import 'package:flutter/material.dart';
 /// double-clicking / keyboard) is kept if the right-click leaves it intact,
 /// so "drag to select part, right-click → Copy" still works.
 class MessageText extends StatefulWidget {
-  const MessageText(this.text, {super.key});
+  const MessageText(this.text, {super.key, this.clearSelectionToken = 0});
   final String text;
+
+  /// Changing this token recreates the underlying selectable text, which is
+  /// how `SelectableText` drops a highlight left over from copy/paste. Used
+  /// when focus returns to the composer: a selection in an older message
+  /// should not stay painted while the user is typing a new one.
+  final int clearSelectionToken;
 
   @override
   State<MessageText> createState() => MessageTextState();
@@ -71,6 +77,7 @@ class MessageTextState extends State<MessageText> {
         onPointerDown: _onPointerDown,
         child: SelectableText(
           widget.text,
+          key: ValueKey(widget.clearSelectionToken),
           onSelectionChanged: _onSelectionChanged,
           contextMenuBuilder: _buildContextMenu,
         ),

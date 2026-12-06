@@ -37,6 +37,7 @@ class NativeTextField extends StatefulWidget {
     required this.initialText,
     required this.composeItems,
     this.height,
+    this.onPasted,
   });
 
   final ValueChanged<String> onChanged;
@@ -44,6 +45,7 @@ class NativeTextField extends StatefulWidget {
   final ValueChanged<List<String>> onFilesDropped;
   final ValueChanged<List<NativeComposeItem>> onComposeChanged;
   final ValueChanged<double> onContentHeightChanged;
+  final VoidCallback? onPasted;
   final String initialText;
   final List<NativeComposeItem> composeItems;
 
@@ -117,6 +119,28 @@ class NativeTextFieldState extends State<NativeTextField> {
       ) ??
       Future<void>.value();
 
+  static List<NativeComposeItem> _composeItemsFrom(Object? arguments) {
+    final values = (arguments as List<dynamic>? ?? const [])
+        .whereType<Map<dynamic, dynamic>>();
+    final items = <NativeComposeItem>[];
+    for (final value in values) {
+      final type = value['type'] as String?;
+      if (type == 'text') {
+        final text = value['text'] as String? ?? '';
+        if (text.isNotEmpty) items.add(NativeComposeItem.text(text));
+      } else if (type == 'file') {
+        final filePath = value['path'] as String?;
+        if (filePath != null) {
+          items.add(NativeComposeItem.file(
+            filePath,
+            value['name'] as String? ?? filePath.split('/').last,
+          ));
+        }
+      }
+    }
+    return items;
+  }
+
   void _attach(int id) {
     final channel = MethodChannel('sendhere/native_text_field/$id');
     channel.setMethodCallHandler((call) async {
@@ -124,7 +148,14 @@ class NativeTextFieldState extends State<NativeTextField> {
         case 'textChanged':
           widget.onChanged(call.arguments as String? ?? '');
         case 'submit':
-          widget.onSubmitted(call.arguments as String? ?? '');
+          // The native editor sends its current state with Return. Sync it
+          // first so sending never depends on an earlier compose update that
+          // may have been skipped during a rebuild after pasting.
+          _skipNextComposeUpdate = true;
+          widget.onComposeChanged(_composeItemsFrom(call.arguments));
+          widget.onSubmitted('');
+        case 'pasted':
+          widget.onPasted?.call();
         case 'filesDropped':
           final paths = (call.arguments as List<dynamic>? ?? const [])
               .whereType<String>()
@@ -136,29 +167,11 @@ class NativeTextFieldState extends State<NativeTextField> {
           final height = (call.arguments as num?)?.toDouble();
           if (height != null) widget.onContentHeightChanged(height);
         case 'composeChanged':
-          final values = (call.arguments as List<dynamic>? ?? const [])
-              .whereType<Map<dynamic, dynamic>>();
-          final items = <NativeComposeItem>[];
-          for (final value in values) {
-            final type = value['type'] as String?;
-            if (type == 'text') {
-              final text = value['text'] as String? ?? '';
-              if (text.isNotEmpty) items.add(NativeComposeItem.text(text));
-            } else if (type == 'file') {
-              final filePath = value['path'] as String?;
-              if (filePath != null) {
-                items.add(NativeComposeItem.file(
-                  filePath,
-                  value['name'] as String? ?? filePath.split('/').last,
-                ));
-              }
-            }
-          }
           // Flutter stores this update for sending, but the native editor is
           // already the authoritative visual document. Do not rebuild it and
           // move the cursor to the end after every keystroke or deletion.
           _skipNextComposeUpdate = true;
-          widget.onComposeChanged(items);
+          widget.onComposeChanged(_composeItemsFrom(call.arguments));
       }
       return null;
     });
@@ -257,7 +270,23 @@ class NativeTextFieldState extends State<NativeTextField> {
           color: Color(0xFF9A9AA0),
         ),
       ),
-      onChanged: widget.onChanged,
+      onChanged: (value) {
+        widget.onChanged(value);
+        // Pasting through the system menu can leave the field without focus
+        // after Flutter rebuilds around the new text. `onChanged` only fires
+        // for real edits, so re-requesting focus here cannot steal it from a
+        // control the user deliberately tapped.
+        if (!_mobileFocusNode.hasFocus) {
+          widget.onPasted?.call();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted &&
+                !_mobileFocusNode.hasFocus &&
+                _mobileFocusNode.canRequestFocus) {
+              _mobileFocusNode.requestFocus();
+            }
+          });
+        }
+      },
       onSubmitted: (value) => widget.onSubmitted(value),
     );
   }

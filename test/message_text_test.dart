@@ -5,9 +5,15 @@ import 'package:send_here/src/message_text.dart';
 
 const _text = 'hello world from SendHere';
 
-Future<void> _pump(WidgetTester tester) => tester.pumpWidget(
-      const MaterialApp(
-        home: Scaffold(body: Center(child: MessageText(_text))),
+Future<void> _pump(WidgetTester tester, {int clearSelectionToken = 0}) =>
+    tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: MessageText(_text,
+                clearSelectionToken: clearSelectionToken),
+          ),
+        ),
       ),
     );
 
@@ -32,6 +38,20 @@ void main() {
     final selection = _selection(tester);
     expect(selection.start, 0);
     expect(selection.end, _text.length);
+  });
+
+  testWidgets('focusing the composer clears an old message selection',
+      (tester) async {
+    await _pump(tester);
+    final box = tester.getRect(find.byType(EditableText));
+    await _rightClick(tester, box.centerLeft + const Offset(4, 0));
+    expect(_selection(tester).isCollapsed, isFalse);
+
+    // The conversation bumps this token when the composer takes focus back.
+    await _pump(tester, clearSelectionToken: 1);
+    await tester.pumpAndSettle();
+
+    expect(_selection(tester).isCollapsed, isTrue);
   });
 
   testWidgets('right-click keeps a drag selection', (tester) async {

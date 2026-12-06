@@ -189,8 +189,7 @@ class MessageTextState extends State<MessageText> {
       final mediaPadding = MediaQuery.paddingOf(context);
       final paddingAbove = mediaPadding.top + screenPadding;
       final left = 26.0 + mediaPadding.left;
-      final right =
-          MediaQuery.widthOf(context) - mediaPadding.right - 26.0;
+      final right = MediaQuery.widthOf(context) - mediaPadding.right - 26.0;
       final above = anchors.primaryAnchor;
       final below = anchors.secondaryAnchor ?? anchors.primaryAnchor;
       return Padding(
@@ -198,11 +197,9 @@ class MessageTextState extends State<MessageText> {
             screenPadding, paddingAbove, screenPadding, screenPadding),
         child: CustomSingleChildLayout(
           delegate: TextSelectionToolbarLayoutDelegate(
-            anchorAbove: Offset(
-                above.dx.clamp(left, right).toDouble(),
+            anchorAbove: Offset(above.dx.clamp(left, right).toDouble(),
                 above.dy - 8.0 - paddingAbove),
-            anchorBelow: Offset(
-                below.dx.clamp(left, right).toDouble(),
+            anchorBelow: Offset(below.dx.clamp(left, right).toDouble(),
                 below.dy + 8.0 - paddingAbove),
           ),
           child: card,
@@ -280,32 +277,38 @@ class _ContextMenuItemState extends State<_ContextMenuItem> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onPressed,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 80),
+        // The 42px slot keeps the roomy row spacing; the hover fill is
+        // inset inside it so the highlight itself stays compact.
+        child: Container(
           height: 42,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          alignment: Alignment.centerLeft,
-          decoration: BoxDecoration(
-            color: _hovered ? accent : Colors.transparent,
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Text(
-            widget.label,
-            // This toolbar is built in an Overlay, outside the page's
-            // Material text defaults. Never inherit Flutter's fallback style
-            // (bold text with yellow double underlines).
-            style: TextStyle(
-              inherit: false,
-              fontSize: 15,
-              fontWeight: FontWeight.w400,
-              fontStyle: FontStyle.normal,
-              decoration: TextDecoration.none,
-              height: 1.3,
-              color: _hovered
-                  ? Colors.white
-                  : (widget.destructive
-                      ? _deleteRed
-                      : const Color(0xFF2B2B2B)),
+          color: Colors.transparent,
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 80),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            alignment: Alignment.centerLeft,
+            decoration: BoxDecoration(
+              color: _hovered ? accent : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              widget.label,
+              // This toolbar is built in an Overlay, outside the page's
+              // Material text defaults. Never inherit Flutter's fallback
+              // style (bold text with yellow double underlines).
+              style: TextStyle(
+                inherit: false,
+                fontSize: 15,
+                fontWeight: FontWeight.w400,
+                fontStyle: FontStyle.normal,
+                decoration: TextDecoration.none,
+                height: 1.3,
+                color: _hovered
+                    ? Colors.white
+                    : (widget.destructive
+                        ? _deleteRed
+                        : const Color(0xFF2B2B2B)),
+              ),
             ),
           ),
         ),

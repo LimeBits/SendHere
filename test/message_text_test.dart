@@ -71,8 +71,8 @@ void main() {
       SystemChannels.platform,
       (call) async {
         if (call.method == 'Clipboard.setData') {
-          clipboardText = (call.arguments as Map<dynamic, dynamic>)['text']
-              as String?;
+          clipboardText =
+              (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
         }
         return null;
       },
@@ -119,12 +119,14 @@ void main() {
       final style = rendered.text.style!;
       expect(style.fontWeight, FontWeight.w400);
       expect(style.decoration, TextDecoration.none);
-      final row = find.ancestor(
-          of: text, matching: find.byType(AnimatedContainer)).first;
+      final row = find
+          .ancestor(of: text, matching: find.byType(AnimatedContainer))
+          .first;
       rows.add(tester.getRect(row));
     }
-    expect(rows.first.height, 42);
-    expect(rows.last.top - rows.first.bottom, 4);
+    // Rows keep a 42px slot, but the hover fill is inset to 34px.
+    expect(rows.first.height, 34);
+    expect(rows.last.top - rows.first.bottom, 12);
   });
 
   testWidgets('menu rows get a rounded hover fill', (tester) async {

@@ -1830,6 +1830,37 @@ class _SendHereHomeState extends State<SendHereHome>
         () => _events.removeWhere((event) => event.transferId == transferId));
   }
 
+  /// Deletes one bubble from both the live conversation and the persisted
+  /// history. Pending transfers are removed from the outbox as well, so a
+  /// deleted bubble cannot come back when the peer reconnects.
+  Future<void> _deleteMessage(TransferEvent event) async {
+    final transferId = event.transferId;
+    if (transferId != null) {
+      OutboxItem? item;
+      for (final candidate in _outbox.items) {
+        if (candidate.id == transferId) {
+          item = candidate;
+          break;
+        }
+      }
+      if (item != null) {
+        if (item.status == FileTransferStatus.uploading) {
+          await _outbox.remove(transferId);
+          if (item.filePath != null) await _deleteArchivedFile(item.filePath!);
+        } else {
+          await _cancelOutboxItem(transferId);
+        }
+      }
+    }
+    await _history.removeMessage(event);
+    if (!mounted) return;
+    setState(() {
+      _events.removeWhere((candidate) =>
+          identical(candidate, event) ||
+          (transferId != null && candidate.transferId == transferId));
+    });
+  }
+
   Future<void> _deleteArchivedFile(String filePath) async {
     final root = _outboxDirectory;
     if (root == null) return;
@@ -2201,6 +2232,7 @@ class _SendHereHomeState extends State<SendHereHome>
                           replacePendingCompose: _replacePendingCompose,
                           cancelOutboxItem: _cancelOutboxItem,
                           retryOutboxItem: _retryOutboxItem,
+                          deleteMessage: _deleteMessage,
                           selectedPeerId: _selectedPeerId,
                           selectedPeerName: _selectedPeerId == null
                               ? null
@@ -4098,6 +4130,7 @@ class _ConversationPanel extends StatefulWidget {
     required this.replacePendingCompose,
     required this.cancelOutboxItem,
     required this.retryOutboxItem,
+    required this.deleteMessage,
     required this.selectedPeerId,
     required this.selectedPeerName,
     required this.online,
@@ -4119,6 +4152,7 @@ class _ConversationPanel extends StatefulWidget {
   final ValueChanged<List<NativeComposeItem>> replacePendingCompose;
   final ValueChanged<String> cancelOutboxItem;
   final ValueChanged<String> retryOutboxItem;
+  final ValueChanged<TransferEvent> deleteMessage;
   final String? selectedPeerId;
   final String? selectedPeerName;
   final bool online;
@@ -4162,6 +4196,8 @@ class _ConversationPanelState extends State<_ConversationPanel> {
   /// `SelectableText` in the bubbles rebuild without its old selection, so a
   /// copied message doesn't stay highlighted while a new one is typed.
   int _messageSelectionToken = 0;
+  bool _copiedToastVisible = false;
+  Timer? _copiedToastTimer;
   static const _backGestureEdgeWidth = 56.0;
   static const _backGestureDistance = 42.0;
   bool _startedAtLeadingEdge = false;
@@ -4218,6 +4254,7 @@ class _ConversationPanelState extends State<_ConversationPanel> {
   @override
   void dispose() {
     widget.controller.removeListener(_onDraftChanged);
+    _copiedToastTimer?.cancel();
     _scrollController.dispose();
     super.dispose();
   }
@@ -4243,6 +4280,42 @@ class _ConversationPanelState extends State<_ConversationPanel> {
     // so explicitly drop Flutter focus as well as rebuilding the bubbles.
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _messageSelectionToken++);
+  }
+
+  void _showCopiedToast() {
+    if (!mounted) return;
+    _copiedToastTimer?.cancel();
+    setState(() => _copiedToastVisible = true);
+    _copiedToastTimer = Timer(const Duration(milliseconds: 1300), () {
+      if (mounted) setState(() => _copiedToastVisible = false);
+    });
+  }
+
+  Future<bool> _confirmDeleteMessage() async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: SendHereColors.card,
+        title: const Text('删除这条消息？',
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+        content: const Text('删除后无法恢复。',
+            style: TextStyle(fontSize: 13, color: SendHereColors.sub)),
+        actionsPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消',
+                style: TextStyle(color: SendHereColors.sub)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('删除',
+                style: TextStyle(color: SendHereColors.unread)),
+          ),
+        ],
+      ),
+    );
+    return result ?? false;
   }
 
   void _focusInput() {
@@ -4490,29 +4563,74 @@ class _ConversationPanelState extends State<_ConversationPanel> {
                 tailscaleAddress: widget.tailscaleAddress,
               ),
             Expanded(
-              child: Listener(
-                behavior: HitTestBehavior.translucent,
-                onPointerDown: (_) => _dismissKeyboard(),
-                child: messages.isEmpty
-                    ? Center(
-                        child:
-                            Text(widget.online ? '还没有消息，开始发送吧。' : '该设备暂时不可用'),
-                      )
-                    : ListView.builder(
-                        controller: _scrollController,
-                        reverse: true,
-                        // 16 on phones: 12 left the bubbles almost touching
-                        // the screen edges.
-                        padding: EdgeInsets.all(mobileComposer ? 16 : 18),
-                        itemCount: messages.length,
-                        itemBuilder: (_, index) => _MessageBubble(
-                          event: messages[index],
-                          clearSelectionToken: _messageSelectionToken,
-                          cancelOutboxItem: widget.cancelOutboxItem,
-                          retryOutboxItem: widget.retryOutboxItem,
+              child: Stack(children: [
+                Positioned.fill(
+                  child: Listener(
+                    behavior: HitTestBehavior.translucent,
+                    onPointerDown: (_) => _dismissKeyboard(),
+                    child: messages.isEmpty
+                        ? Center(
+                            child: Text(widget.online
+                                ? '还没有消息，开始发送吧。'
+                                : '该设备暂时不可用'),
+                          )
+                        : ListView.builder(
+                            controller: _scrollController,
+                            reverse: true,
+                            // 16 on phones: 12 left the bubbles almost touching
+                            // the screen edges.
+                            padding: EdgeInsets.all(mobileComposer ? 16 : 18),
+                            itemCount: messages.length,
+                            itemBuilder: (_, index) => _MessageBubble(
+                              event: messages[index],
+                              clearSelectionToken: _messageSelectionToken,
+                              cancelOutboxItem: widget.cancelOutboxItem,
+                              retryOutboxItem: widget.retryOutboxItem,
+                              onCopied: () {
+                                _clearMessageSelection();
+                                _showCopiedToast();
+                              },
+                              onDelete: () async {
+                                if (await _confirmDeleteMessage()) {
+                                  widget.deleteMessage(messages[index]);
+                                }
+                              },
+                            ),
+                          ),
+                  ),
+                ),
+                if (_copiedToastVisible)
+                  Positioned(
+                    top: 8,
+                    left: 0,
+                    right: 0,
+                    child: IgnorePointer(
+                      child: Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: SendHereColors.chip,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                                color: SendHereColors.line, width: 0.5),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.check,
+                                  size: 12, color: SendHereColors.sub),
+                              SizedBox(width: 5),
+                              Text('已复制',
+                                  style: TextStyle(
+                                      fontSize: 12, color: SendHereColors.sub)),
+                            ],
+                          ),
                         ),
                       ),
-              ),
+                    ),
+                  ),
+              ]),
             ),
             const Divider(height: 1),
             // Desktop and mobile build separate, statically-shaped subtrees.
@@ -4617,11 +4735,15 @@ class _MessageBubble extends StatelessWidget {
     required this.clearSelectionToken,
     required this.cancelOutboxItem,
     required this.retryOutboxItem,
+    this.onCopied,
+    this.onDelete,
   });
   final TransferEvent event;
   final int clearSelectionToken;
   final ValueChanged<String> cancelOutboxItem;
   final ValueChanged<String> retryOutboxItem;
+  final VoidCallback? onCopied;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -4751,7 +4873,9 @@ class _MessageBubble extends StatelessWidget {
                           ],
                         ])
                       : MessageText(event.text ?? '',
-                          clearSelectionToken: clearSelectionToken),
+                          clearSelectionToken: clearSelectionToken,
+                          onCopied: onCopied,
+                          onDelete: onDelete),
                 ),
               ),
               const SizedBox(height: 3),

@@ -73,6 +73,26 @@ class MessageHistory {
     await _save();
   }
 
+  /// Removes one finished message. The in-memory conversation may hold a
+  /// copy of the stored event (sent files drop their archive path after
+  /// delivery), so match on the stable identity instead of object identity.
+  Future<void> removeMessage(TransferEvent event) async {
+    _items.removeWhere((item) => _isSameMessage(item, event));
+    await _save();
+  }
+
+  static bool _isSameMessage(TransferEvent left, TransferEvent right) {
+    if (left.transferId != null && right.transferId != null) {
+      return left.transferId == right.transferId;
+    }
+    return left.deviceId == right.deviceId &&
+        left.type == right.type &&
+        left.direction == right.direction &&
+        left.createdAt == right.createdAt &&
+        left.text == right.text &&
+        left.fileName == right.fileName;
+  }
+
   void _trim(String deviceId) {
     final forDevice = _items.where((item) => item.deviceId == deviceId).toList()
       ..sort((a, b) => a.createdAt.compareTo(b.createdAt));

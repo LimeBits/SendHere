@@ -1,17 +1,27 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:send_here/src/message_text.dart';
 
 const _text = 'hello world from SendHere';
 
-Future<void> _pump(WidgetTester tester, {int clearSelectionToken = 0}) =>
+Future<void> _pump(
+  WidgetTester tester, {
+  int clearSelectionToken = 0,
+  VoidCallback? onCopied,
+  VoidCallback? onDelete,
+}) =>
     tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: Center(
-            child: MessageText(_text,
-                clearSelectionToken: clearSelectionToken),
+            child: MessageText(
+              _text,
+              clearSelectionToken: clearSelectionToken,
+              onCopied: onCopied,
+              onDelete: onDelete,
+            ),
           ),
         ),
       ),
@@ -52,6 +62,47 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(_selection(tester).isCollapsed, isTrue);
+  });
+
+  testWidgets('copy clears the selection immediately', (tester) async {
+    String? clipboardText;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          clipboardText = (call.arguments as Map<dynamic, dynamic>)['text']
+              as String?;
+        }
+        return null;
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+
+    var copied = 0;
+    await _pump(tester, onCopied: () => copied++);
+    final box = tester.getRect(find.byType(EditableText));
+    await _rightClick(tester, box.centerLeft + const Offset(4, 0));
+    expect(_selection(tester).isCollapsed, isFalse);
+
+    await tester.tap(find.text('复制'));
+    await tester.pumpAndSettle();
+
+    expect(copied, 1);
+    expect(clipboardText, _text);
+    expect(_selection(tester).isCollapsed, isTrue);
+  });
+
+  testWidgets('delete menu item asks the parent to delete', (tester) async {
+    var deleted = 0;
+    await _pump(tester, onDelete: () => deleted++);
+    final box = tester.getRect(find.byType(EditableText));
+    await _rightClick(tester, box.centerLeft + const Offset(4, 0));
+
+    await tester.tap(find.text('删除'));
+    await tester.pump();
+
+    expect(deleted, 1);
   });
 
   testWidgets('right-click keeps a drag selection', (tester) async {

@@ -134,6 +134,20 @@ void main() {
     expect(received.withoutUnkeptSentCopy().localPath, '/Downloads/a.zip');
   });
 
+  test('removing one message survives reload', () async {
+    final history = MessageHistory();
+    await history.load(directory);
+    final keep = text('keep');
+    final drop = text('drop');
+    await history.record(keep);
+    await history.record(drop);
+
+    await history.removeMessage(drop);
+    final reloaded = MessageHistory();
+    await reloaded.load(directory);
+    expect(reloaded.items.map((e) => e.text), ['keep']);
+  });
+
   test('a corrupt history file does not throw', () async {
     await File('${directory.path}/message-history-v1.json')
         .writeAsString('{not json');

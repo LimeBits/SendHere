@@ -114,11 +114,12 @@ class MessageTextState extends State<MessageText> {
     _selectAllPending = true;
   }
 
-  /// WeChat-style narrow card: plain copy row, divider, then a full-width red
-  /// delete button. Built as one child so every platform uses the same card.
-  Widget _menuCard({required TextSelection selection}) {
+  /// A single continuous menu, like the native selection toolbar it replaces:
+  /// every entry is just a row inside one card, with a rounded hover fill.
+  Widget _menuPanel({required TextSelection selection}) {
     return Container(
       width: 178,
+      padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(10),
@@ -130,58 +131,18 @@ class MessageTextState extends State<MessageText> {
           ),
         ],
       ),
-      clipBehavior: Clip.antiAlias,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: () => unawaited(_copyRange(selection)),
-              child: const SizedBox(
-                height: 46,
-                child: Center(
-                  child: Text(
-                    '复制',
-                    style: TextStyle(fontSize: 15, color: Color(0xFF2B2B2B)),
-                  ),
-                ),
-              ),
-            ),
+          _ContextMenuItem(
+            label: '复制',
+            onPressed: () => unawaited(_copyRange(selection)),
           ),
-          const Divider(height: 1, thickness: 0.6, color: Color(0xFFE8E8E8)),
-          Padding(
-            padding: const EdgeInsets.all(8),
-            child: Material(
-              color: const Color(0xFFFA5151),
-              borderRadius: BorderRadius.circular(8),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: () => widget.onDelete?.call(),
-                child: const SizedBox(
-                  height: 38,
-                  child: Center(
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.delete_outline,
-                            size: 17, color: Colors.white),
-                        SizedBox(width: 6),
-                        Text(
-                          '删除',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w500,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          _ContextMenuItem(
+            label: '删除',
+            destructive: true,
+            onPressed: () => widget.onDelete?.call(),
           ),
         ],
       ),
@@ -213,7 +174,7 @@ class MessageTextState extends State<MessageText> {
       }
     }
     final anchors = state.contextMenuAnchors;
-    final card = _menuCard(selection: state.textEditingValue.selection);
+    final card = _menuPanel(selection: state.textEditingValue.selection);
     final platform = Theme.of(context).platform;
 
     // Position the same card with the platform's own selection-toolbar
@@ -282,4 +243,64 @@ class MessageTextState extends State<MessageText> {
           ),
         ),
       );
+}
+
+/// One row of the context menu. The rounded highlight follows the pointer,
+/// matching the native macOS selection toolbar rather than splitting the
+/// destructive action into its own block.
+class _ContextMenuItem extends StatefulWidget {
+  const _ContextMenuItem({
+    required this.label,
+    required this.onPressed,
+    this.destructive = false,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final bool destructive;
+
+  @override
+  State<_ContextMenuItem> createState() => _ContextMenuItemState();
+}
+
+class _ContextMenuItemState extends State<_ContextMenuItem> {
+  static const _deleteRed = Color(0xFFFA5151);
+  static const _hoverBlue = Color(0xFF007AFF);
+
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = widget.destructive ? _deleteRed : _hoverBlue;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onPressed,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 80),
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          alignment: Alignment.centerLeft,
+          decoration: BoxDecoration(
+            color: _hovered ? accent : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text(
+            widget.label,
+            style: TextStyle(
+              fontSize: 15,
+              color: _hovered
+                  ? Colors.white
+                  : (widget.destructive
+                      ? _deleteRed
+                      : const Color(0xFF2B2B2B)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

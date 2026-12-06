@@ -93,17 +93,35 @@ void main() {
     expect(_selection(tester).isCollapsed, isTrue);
   });
 
-  testWidgets('delete is a filled red button with a trash icon', (tester) async {
+  testWidgets('delete is a red row in the same menu list', (tester) async {
     await _pump(tester);
     final box = tester.getRect(find.byType(EditableText));
     await _rightClick(tester, box.centerLeft + const Offset(4, 0));
 
-    final icon = find.byIcon(Icons.delete_outline);
-    expect(icon, findsOneWidget);
-    final button = tester.widget<Material>(find
-        .ancestor(of: icon, matching: find.byType(Material))
+    expect(find.text('复制'), findsOneWidget);
+    expect(find.text('删除'), findsOneWidget);
+    expect(find.byIcon(Icons.delete_outline), findsNothing);
+    final label = tester.widget<Text>(find.text('删除'));
+    expect(label.style?.color, const Color(0xFFFA5151));
+  });
+
+  testWidgets('menu rows get a rounded hover fill', (tester) async {
+    await _pump(tester);
+    final box = tester.getRect(find.byType(EditableText));
+    await _rightClick(tester, box.centerLeft + const Offset(4, 0));
+
+    final region = tester.widget<MouseRegion>(find
+        .ancestor(of: find.text('删除'), matching: find.byType(MouseRegion))
         .first);
-    expect(button.color, const Color(0xFFFA5151));
+    region.onEnter!(const PointerEnterEvent(position: Offset.zero));
+    await tester.pumpAndSettle();
+
+    final row = tester.widget<AnimatedContainer>(find
+        .ancestor(of: find.text('删除'), matching: find.byType(AnimatedContainer))
+        .first);
+    final decoration = row.decoration! as BoxDecoration;
+    expect(decoration.color, const Color(0xFFFA5151));
+    expect(decoration.borderRadius, BorderRadius.circular(6));
   });
 
   testWidgets('delete menu item asks the parent to delete', (tester) async {

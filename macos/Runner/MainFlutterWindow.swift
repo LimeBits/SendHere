@@ -8,10 +8,8 @@ private final class DropHighlightView: NSView {
 
 /// Native drag destination around Flutter's root view. Finder file drops are
 /// resolved in the content-view hierarchy, so this parent view receives drops
-/// across the conversation area while Flutter retains normal input handling.
+/// across the window while Flutter retains normal input handling.
 final class ConversationDropView: NSView {
-  private static let conversationPaneMinX: CGFloat = 316
-
   var onFilesDropped: (([String]) -> Void)?
 
   private let dropOverlay = DropHighlightView()
@@ -41,9 +39,11 @@ final class ConversationDropView: NSView {
 
   override func layout() {
     super.layout()
-    let paneWidth = max(0, bounds.width - Self.conversationPaneMinX)
-    dropOverlay.frame = NSRect(
-      x: Self.conversationPaneMinX, y: 0, width: paneWidth, height: bounds.height)
+    // The highlight spans the whole window. Dimming only the conversation pane
+    // left the sidebar untouched, which read as a half-painted overlay rather
+    // than an intentional drop target, and a drop anywhere in the window is
+    // going to the selected conversation anyway.
+    dropOverlay.frame = bounds
     dropCard.frame.origin = NSPoint(
       x: (dropOverlay.bounds.width - dropCard.bounds.width) / 2,
       y: (dropOverlay.bounds.height - dropCard.bounds.height) / 2)
@@ -115,7 +115,9 @@ final class ConversationDropView: NSView {
   }
 
   private func isConversationDrop(_ sender: NSDraggingInfo) -> Bool {
-    convert(sender.draggingLocation, from: nil).x >= Self.conversationPaneMinX
+    // Anywhere inside the window is a legal target; the highlight says so, so
+    // the drop must follow through instead of rejecting the sidebar's share.
+    bounds.contains(convert(sender.draggingLocation, from: nil))
   }
 
   private func hideDropOverlay() {

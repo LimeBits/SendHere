@@ -503,6 +503,8 @@ class _SendHereHomeState extends State<SendHereHome>
     _updateChannel.setMethodCallHandler((call) async {
       if (call.method == 'checkForUpdates') {
         await _checkForUpdate(manual: true);
+      } else if (call.method == 'markAllRead') {
+        await _clearAllUnread();
       }
     });
     if (Platform.isMacOS || Platform.isIOS) {
@@ -674,8 +676,43 @@ class _SendHereHomeState extends State<SendHereHome>
     }
   }
 
+  /// Drops unread counters whose device no longer has a row in the sidebar.
+  ///
+  /// A count is persisted per device id, but the id does not always survive: a
+  /// browser session can come back under a fresh one, and a device can leave
+  /// the recent list while its counter stays in preferences. Such a count has
+  /// no conversation left to open, so it could never be cleared from the UI —
+  /// the badge just stayed lit. Prune them before they reach the badge.
+  void _pruneOrphanUnreadCounts() {
+    final orphans = _unreadCounts.keys
+        .where((id) => !_connectedPeers.containsKey(id))
+        .toList(growable: false);
+    if (orphans.isEmpty) return;
+    for (final id in orphans) {
+      _unreadCounts.remove(id);
+    }
+    unawaited(_saveUnreadCounts());
+  }
+
+  /// Clears every unread marker at once.
+  ///
+  /// Reachable from the menu-bar menu. It is the manual way out when a counter
+  /// is left behind by a device that is gone, so the badge can always be
+  /// cleared even if pruning misses a case.
+  Future<void> _clearAllUnread() async {
+    if (_unreadCounts.isEmpty) {
+      await _updateNotificationBadge();
+      return;
+    }
+    _unreadCounts.clear();
+    if (mounted) setState(() {});
+    await _saveUnreadCounts();
+    await _updateNotificationBadge();
+  }
+
   Future<void> _updateNotificationBadge() async {
     if (!Platform.isIOS && !Platform.isMacOS) return;
+    _pruneOrphanUnreadCounts();
     try {
       await _notificationChannel
           .invokeMethod<void>('setUnreadCount', {'count': _unreadCount});

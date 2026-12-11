@@ -12,6 +12,10 @@ final class StatusBarController: NSObject {
   private(set) weak var mainWindow: NSWindow?
   private var notificationAuthorizationRequested = false
 
+  /// Live badge total, so the menu can offer "mark all read" only when there is
+  /// something to clear.
+  private var unreadCount = 0
+
   func remember(window: NSWindow) {
     mainWindow = window
   }
@@ -34,6 +38,7 @@ final class StatusBarController: NSObject {
   }
 
   func setUnreadCount(_ count: Int) {
+    unreadCount = count
     guard let button = statusItem?.button else { return }
     button.title = count > 0 ? " \(min(count, 99))" : ""
     button.toolTip = count > 0
@@ -83,10 +88,15 @@ final class StatusBarController: NSObject {
     let update = NSMenuItem(
       title: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "")
     let quit = NSMenuItem(title: "退出 SendHere", action: #selector(quitApp), keyEquivalent: "q")
-    for menuItem in [open, update, quit] {
+    // Offered only when a badge is lit: it is the one action that can clear a
+    // counter left behind by a device that no longer has a sidebar row.
+    let markRead = NSMenuItem(
+      title: "清除未读标记（\(unreadCount)）", action: #selector(markAllRead), keyEquivalent: "")
+    let items = unreadCount > 0 ? [open, markRead, update, quit] : [open, update, quit]
+    for menuItem in items {
       menuItem.target = self
       menu.addItem(menuItem)
-      if menuItem === open || menuItem === update { menu.addItem(NSMenuItem.separator()) }
+      if menuItem !== quit { menu.addItem(NSMenuItem.separator()) }
     }
 
     // Attaching the menu only for this click keeps left-click as a direct
@@ -113,6 +123,12 @@ final class StatusBarController: NSObject {
   @objc private func checkForUpdates() {
     showMainWindow()
     UpdateMenuBridge.shared.requestCheck()
+  }
+
+  /// Dart owns the counters; it clears them and reports the new total back via
+  /// `setUnreadCount`, so the status item title updates from that callback.
+  @objc private func markAllRead() {
+    UpdateMenuBridge.shared.requestMarkAllRead()
   }
 
   private static func makeIcon() -> NSImage? {

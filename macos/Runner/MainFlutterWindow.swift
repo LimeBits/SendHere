@@ -302,13 +302,18 @@ private final class ConversationContainerController: NSViewController {
 }
 
 /// Shared bridge so menu items (app menu, status bar) can ask Dart to run the
-/// update check. It is nil until the Flutter window has been created.
+/// update check or clear the unread badge. It is nil until the Flutter window
+/// has been created.
 final class UpdateMenuBridge {
   static let shared = UpdateMenuBridge()
   var channel: FlutterMethodChannel?
 
   func requestCheck() {
     channel?.invokeMethod("checkForUpdates", arguments: nil)
+  }
+
+  func requestMarkAllRead() {
+    channel?.invokeMethod("markAllRead", arguments: nil)
   }
 }
 

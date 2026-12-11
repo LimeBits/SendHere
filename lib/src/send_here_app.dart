@@ -482,10 +482,17 @@ class _SendHereHomeState extends State<SendHereHome>
   static const _conversationDropChannel =
       MethodChannel('sendhere/conversation_drop');
   static const _shareIntakeChannel = MethodChannel('sendhere/share_intake');
+  // Desktop sidebar geometry. The macOS drop overlay starts dimming exactly at
+  // the conversation pane's left edge, so the number lives here and is pushed
+  // down instead of being duplicated in Swift.
+  static const _desktopSidebarWidth = 252.0;
+  static const _desktopSidebarDividerWidth = 0.5;
   final _sharePeers = ValueNotifier<List<_PeerDevice>>([]);
   Future<void> _shareIntakeTail = Future<void>.value();
   Timer? _updateTimer;
   bool _checkingUpdate = false;
+  // Last left edge reported to the native drop overlay; null until pushed.
+  double? _reportedDropSplitX;
 
   @override
   void initState() {
@@ -1326,6 +1333,16 @@ class _SendHereHomeState extends State<SendHereHome>
       _phoneQrExpanded = false;
       _remoteAddExpanded = false;
     });
+  }
+
+  /// Tells the macOS drop overlay where the conversation pane begins, so the
+  /// dim only covers the right-hand side. The value is stable for a given
+  /// layout, so the channel stays quiet after the first push.
+  void _syncDropSplit(double x) {
+    if (_reportedDropSplitX == x) return;
+    _reportedDropSplitX = x;
+    if (!Platform.isMacOS) return;
+    _conversationDropChannel.invokeMethod<void>('setSidebarWidth', x).ignore();
   }
 
   static (String, int) _parseHostPort(String input) {
@@ -2355,10 +2372,15 @@ class _SendHereHomeState extends State<SendHereHome>
                         // One surface split by a hairline: grey paper on the
                         // left, white on the right. No gap and no nested
                         // cards, so the window reads as a single panel.
+                        // Keeps the native drop dim starting exactly at the
+                        // conversation pane's left edge.
+                        _syncDropSplit(
+                            _desktopSidebarWidth + _desktopSidebarDividerWidth);
                         return Stack(children: [
                           Row(children: [
-                            SizedBox(width: 252, child: sidebar),
-                            const VerticalDivider(width: 0.5),
+                            SizedBox(width: _desktopSidebarWidth, child: sidebar),
+                            const VerticalDivider(
+                                width: _desktopSidebarDividerWidth),
                             Expanded(child: conversation),
                           ]),
                           // The panels live at window level, not inside the

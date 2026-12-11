@@ -12,6 +12,18 @@ private final class DropHighlightView: NSView {
 final class ConversationDropView: NSView {
   var onFilesDropped: (([String]) -> Void)?
 
+  /// Left edge of the conversation pane in this view's coordinates. Flutter
+  /// owns the sidebar width, so Dart reports it over
+  /// `sendhere/conversation_drop`; the value here is only a first-paint default
+  /// (252pt sidebar plus a 0.5pt divider). A hardcoded value used to drift from
+  /// the real layout and dim the wrong region.
+  var conversationPaneMinX: CGFloat = 252.5 {
+    didSet {
+      guard conversationPaneMinX != oldValue else { return }
+      needsLayout = true
+    }
+  }
+
   private let dropOverlay = DropHighlightView()
   private let dropCard = NSVisualEffectView()
   private let dropTitle = NSTextField(labelWithString: "松手完成添加")
@@ -39,11 +51,12 @@ final class ConversationDropView: NSView {
 
   override func layout() {
     super.layout()
-    // The highlight spans the whole window. Dimming only the conversation pane
-    // left the sidebar untouched, which read as a half-painted overlay rather
-    // than an intentional drop target, and a drop anywhere in the window is
-    // going to the selected conversation anyway.
-    dropOverlay.frame = bounds
+    // Dim only the conversation pane. The sidebar keeps its normal colour so it
+    // still reads as the device list rather than part of the drop target, and
+    // the split follows the sidebar's real width instead of a guess.
+    let paneMinX = min(max(conversationPaneMinX, 0), bounds.width)
+    dropOverlay.frame = NSRect(
+      x: paneMinX, y: 0, width: max(0, bounds.width - paneMinX), height: bounds.height)
     dropCard.frame.origin = NSPoint(
       x: (dropOverlay.bounds.width - dropCard.bounds.width) / 2,
       y: (dropOverlay.bounds.height - dropCard.bounds.height) / 2)
@@ -115,9 +128,10 @@ final class ConversationDropView: NSView {
   }
 
   private func isConversationDrop(_ sender: NSDraggingInfo) -> Bool {
-    // Anywhere inside the window is a legal target; the highlight says so, so
-    // the drop must follow through instead of rejecting the sidebar's share.
-    bounds.contains(convert(sender.draggingLocation, from: nil))
+    // The conversation pane is the only target. Accepting the sidebar too would
+    // contradict the highlight, since that area stays undimmed during a drag.
+    let point = convert(sender.draggingLocation, from: nil)
+    return bounds.contains(point) && point.x >= conversationPaneMinX
   }
 
   private func hideDropOverlay() {
@@ -368,6 +382,20 @@ class MainFlutterWindow: NSWindow {
       name: "sendhere/conversation_drop", binaryMessenger: flutterViewController.engine.binaryMessenger)
     containerController.dropView.onFilesDropped = { [weak self] paths in
       self?.conversationDropChannel?.invokeMethod("filesDropped", arguments: paths)
+    }
+    // Flutter's layout is the only source of truth for the sidebar width, so the
+    // drop overlay asks for it instead of keeping its own copy of the number.
+    conversationDropChannel?.setMethodCallHandler { [weak dropView = containerController.dropView] call, result in
+      guard call.method == "setSidebarWidth" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      guard let width = call.arguments as? Double else {
+        result(FlutterError(code: "bad_args", message: "expected a width", details: nil))
+        return
+      }
+      dropView?.conversationPaneMinX = CGFloat(width)
+      result(nil)
     }
 
     let deviceNameChannel = FlutterMethodChannel(

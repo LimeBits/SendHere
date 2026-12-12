@@ -28,6 +28,8 @@ final class ConversationDropView: NSView {
   private let dropCard = NSVisualEffectView()
   private let dropTitle = NSTextField(labelWithString: "松手完成添加")
   private var composerDropActive = false
+  /// Who held the keyboard when the drag entered, so the drop can hand it back.
+  private weak var responderBeforeDrag: NSResponder?
 
   /// Called by the native text field when the drag moves over the composer.
   /// AppKit routes the drag to that child, so our own draggingExited must not
@@ -63,7 +65,14 @@ final class ConversationDropView: NSView {
   }
 
   override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-    updateDropOverlay(for: sender)
+    // A drag session belongs to the app it started in, and Finder takes the
+    // front again as soon as it ends. Claim the foreground now, while the drag
+    // is still over this window, so the drop lands here and the keyboard does
+    // not snap back to the folder the file came from.
+    if responderBeforeDrag == nil { responderBeforeDrag = window?.firstResponder }
+    NSApp.activate(ignoringOtherApps: true)
+    window?.makeKeyAndOrderFront(nil)
+    return updateDropOverlay(for: sender)
   }
 
   override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -88,12 +97,37 @@ final class ConversationDropView: NSView {
     defer { hideDropOverlay() }
     let paths = droppedPaths(from: sender)
     guard !paths.isEmpty, isConversationDrop(sender) else { return false }
-    onFilesDropped?(paths)
+    // Reporting the drop inline would make Dart rebuild the composer — and the
+    // native text view it hosts — while AppKit is still unwinding the drag
+    // session. Hand it over on the next run-loop turn instead.
+    DispatchQueue.main.async { [weak self] in
+      self?.onFilesDropped?(paths)
+    }
+    restoreForegroundAfterDrop()
     return true
   }
 
   override func concludeDragOperation(_ sender: NSDraggingInfo?) {
     hideDropOverlay()
+    restoreForegroundAfterDrop()
+  }
+
+  /// Finder is still the front app when a drag session that started there ends,
+  /// so the window has to be raised explicitly or every following keystroke
+  /// goes to the folder the file was dragged from.
+  private func restoreForegroundAfterDrop() {
+    DispatchQueue.main.async { [weak self] in
+      guard let self, let window = self.window else { return }
+      NSApp.activate(ignoringOtherApps: true)
+      window.makeKeyAndOrderFront(nil)
+      // Only hand the old responder back if it is still in this window; a drop
+      // can rebuild the composer and leave the recorded view orphaned.
+      if let previous = self.responderBeforeDrag as? NSView,
+         previous.window === window {
+        window.makeFirstResponder(previous)
+      }
+      self.responderBeforeDrag = nil
+    }
   }
 
   private func configureDropOverlay() {

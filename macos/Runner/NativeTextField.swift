@@ -72,13 +72,21 @@ final class SendHereTextView: NSTextView {
     let paths = droppedFilePaths(from: sender)
     guard !paths.isEmpty else { return super.performDragOperation(sender) }
     onFileDragActiveChanged?(false)
-    onFilesDropped?(paths)
+    // Deferred so the composer rebuild this triggers cannot tear down the
+    // platform view while AppKit is still inside the drag callback.
+    DispatchQueue.main.async { [weak self] in
+      self?.onFilesDropped?(paths)
+    }
     return true
   }
 
   override func concludeDragOperation(_ sender: NSDraggingInfo?) {
     onFileDragActiveChanged?(false)
     super.concludeDragOperation(sender)
+    // Finder is frontmost again once the session ends; bring the window back
+    // and keep typing in the editor.
+    NSApp.activate(ignoringOtherApps: true)
+    window?.makeKeyAndOrderFront(nil)
     window?.makeFirstResponder(self)
   }
 
@@ -182,13 +190,19 @@ final class SendHereScrollView: NSScrollView {
     let paths = droppedFilePaths(from: sender)
     guard !paths.isEmpty else { return super.performDragOperation(sender) }
     onFileDragActiveChanged?(false)
-    onFilesDropped?(paths)
+    // Deferred so the composer rebuild this triggers cannot tear down the
+    // platform view while AppKit is still inside the drag callback.
+    DispatchQueue.main.async { [weak self] in
+      self?.onFilesDropped?(paths)
+    }
     return true
   }
 
   override func concludeDragOperation(_ sender: NSDraggingInfo?) {
     onFileDragActiveChanged?(false)
     super.concludeDragOperation(sender)
+    NSApp.activate(ignoringOtherApps: true)
+    window?.makeKeyAndOrderFront(nil)
     if let editor = documentView as? NSTextView {
       window?.makeFirstResponder(editor)
     }

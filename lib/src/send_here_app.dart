@@ -1640,7 +1640,11 @@ class _SendHereHomeState extends State<SendHereHome>
 
   Future<void> _addFilesToPending(List<String> paths) async {
     final peerId = _selectedPeerId;
-    if (peerId == null || paths.isEmpty) return;
+    if (paths.isEmpty) return;
+    // Left in launch.log so a crash report can be matched to the drop that
+    // preceded it.
+    LaunchLog.mark('drop ${paths.length} file(s) -> ${peerId ?? 'none'}');
+    if (peerId == null) return;
     final text = _textController.text;
     setState(() {
       final items = _pendingItems.putIfAbsent(peerId, () => []);
@@ -1691,6 +1695,8 @@ class _SendHereHomeState extends State<SendHereHome>
     final device = peerId == null ? null : _connectedPeers[peerId];
     final outboxDirectory = _outboxDirectory;
     if (peerId == null || device == null || outboxDirectory == null) return;
+    LaunchLog.mark(
+        'send -> ${device.name} online=${device.online} peer=$peerId');
     final text = _textController.text;
     if (text.trim().isNotEmpty) {
       setState(() {
@@ -1813,6 +1819,8 @@ class _SendHereHomeState extends State<SendHereHome>
             await _deleteArchivedFile(item.filePath!);
           }
         } catch (error) {
+          LaunchLog.mark(
+              'deliver failed $deviceId: ${'$error'.split('\n').first}');
           await _setOutboxStatus(
             item,
             FileTransferStatus.failed,

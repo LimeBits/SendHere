@@ -4127,6 +4127,44 @@ class _MobileConversationTitle extends StatelessWidget {
 /// the actual address and reminds the user it will switch back to LAN
 /// automatically. Mobile shows the equivalent in the AppBar title instead
 /// (_MobileConversationTitle), so this is desktop-only.
+/// Explains what sending to an offline device actually does. Enqueuing is
+/// deliberate — the outbox delivers once the peer comes back — so this states
+/// the queue behaviour instead of pretending the composer is disabled, and
+/// repeats how many items are already waiting for that peer.
+class _OfflineBanner extends StatelessWidget {
+  const _OfflineBanner({required this.waitingCount});
+
+  final int waitingCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final detail = waitingCount == 0
+        ? '发送会先排队，重连后送达'
+        : '发送会先排队，重连后送达 · 已有 $waitingCount 条排队中';
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 7, 16, 7),
+      decoration: const BoxDecoration(
+        color: SendHereColors.chip,
+        border: Border(
+            bottom: BorderSide(color: SendHereColors.line, width: 0.5)),
+      ),
+      child: Row(children: [
+        const Icon(Icons.cloud_off_outlined,
+            size: 13, color: SendHereColors.sub),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text('已离线 · $detail',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style:
+                  const TextStyle(fontSize: 12, color: SendHereColors.sub)),
+        ),
+      ]),
+    );
+  }
+}
+
 class _ConversationHeader extends StatelessWidget {
   const _ConversationHeader({
     required this.name,
@@ -4565,6 +4603,13 @@ class _ConversationPanelState extends State<_ConversationPanel> {
             event.type != TransferEventType.clientDisconnected)
         .toList();
     final mobileComposer = Platform.isIOS || Platform.isAndroid;
+    // Items already queued for this peer: the outbox holds them until the
+    // device comes back, so the banner can say how many are waiting.
+    final waitingCount = messages
+        .where((event) =>
+            event.transferId != null &&
+            event.fileStatus == FileTransferStatus.waiting)
+        .length;
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (event) {
@@ -4629,6 +4674,7 @@ class _ConversationPanelState extends State<_ConversationPanel> {
                 transport: widget.transport,
                 tailscaleAddress: widget.tailscaleAddress,
               ),
+            if (!widget.online) _OfflineBanner(waitingCount: waitingCount),
             Expanded(
               child: Stack(children: [
                 Positioned.fill(
@@ -4639,7 +4685,7 @@ class _ConversationPanelState extends State<_ConversationPanel> {
                         ? Center(
                             child: Text(widget.online
                                 ? '还没有消息，开始发送吧。'
-                                : '该设备暂时不可用'),
+                                : '还没有消息'),
                           )
                         : ListView.builder(
                             controller: _scrollController,

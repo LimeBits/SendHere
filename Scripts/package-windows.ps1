@@ -30,4 +30,4 @@ Compress-Archive -Path (Join-Path $ReleaseDir "*") -DestinationPath $ZipPath
 $Hash = (Get-FileHash -Algorithm SHA256 $ZipPath).Hash.ToLower()
 "$Hash  $(Split-Path -Leaf $ZipPath)" | Out-File -Encoding ascii "$ZipPath.sha256"
 Write-Host "OK ZIP ready: $ZipPath"
-Write-Host "Unzip anywhere and run send_here.exe. Allow it through Windows Firewall on first launch."
+Write-Host "Unzip anywhere and run SendHere.exe. Allow it through Windows Firewall on first launch."

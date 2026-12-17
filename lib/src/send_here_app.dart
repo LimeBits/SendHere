@@ -4383,7 +4383,14 @@ class _ConversationPanelState extends State<_ConversationPanel> {
     // A `SelectableText` clears its own selection when its Flutter focus node
     // loses focus. The macOS editor is an AppKit view outside that focus tree,
     // so explicitly drop Flutter focus as well as rebuilding the bubbles.
-    FocusManager.instance.primaryFocus?.unfocus();
+    //
+    // Never unfocus the composer itself: on Windows, Android and iOS the
+    // composer is a Flutter TextField, and it becomes the primary focus the
+    // instant it is tapped. Unfocusing it here made the field lose keyboard
+    // focus as soon as it gained it, so typing did nothing at all.
+    if (_nativeFieldKey.currentState?.hasFocus != true) {
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
     setState(() => _messageSelectionToken++);
   }
 
@@ -4470,7 +4477,19 @@ class _ConversationPanelState extends State<_ConversationPanel> {
                 tooltip: '添加附件',
                 onTap: () async {
                   await widget.offerFiles();
-                  if (Platform.isMacOS) _focusInput();
+                  if (Platform.isMacOS) {
+                    _focusInput();
+                  } else if (Platform.isWindows) {
+                    // Picking a file moves any typed text into a pending chip
+                    // and clears the shared controller. The Flutter field owns
+                    // its own controller, so mirror the clear or the old text
+                    // would stay visible in the box while also being queued.
+                    final field = _nativeFieldKey.currentState;
+                    if (field != null && widget.controller.text.isEmpty) {
+                      unawaited(field.clear());
+                    }
+                    _focusInput();
+                  }
                 },
                 filled: false,
               ),
@@ -4566,6 +4585,8 @@ class _ConversationPanelState extends State<_ConversationPanel> {
           _focusInput();
         },
         onFocused: _clearMessageSelection,
+        onRemoveComposeItem: widget.removePendingItem,
+        onEditComposeItem: widget.editPendingText,
         onChanged: (value) {
           widget.controller.text = value;
           widget.onDraftChanged(value);

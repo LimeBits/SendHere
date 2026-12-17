@@ -21,12 +21,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   flutter::DartProject project(L"data");
 
-  // Flutter 3.47+ enables Impeller by default on Windows. On Windows 10 the
-  // Impeller OpenGLES/SDF backend paints the composer's EditableText glyphs
-  // invisibly: typed or pasted text is stored, the send button lights up and
-  // messages go out, but the input box itself shows nothing. Pin the Skia
-  // renderer until that engine regression is resolved. Set SENDHERE_IMPELLER=1
-  // in the environment to opt back in for A/B testing.
+  // Flutter 3.47+ enables Impeller by default on Windows. While chasing a
+  // Windows 10 report where the composer showed no typed text we pinned the
+  // Skia renderer here; the real cause turned out to be a Dart-side focus bug,
+  // but Skia is kept as the conservative default for the Windows build. Set
+  // SENDHERE_IMPELLER=1 in the environment to opt back into Impeller.
   wchar_t impeller_env[8] = {0};
   const DWORD impeller_len =
       ::GetEnvironmentVariableW(L"SENDHERE_IMPELLER", impeller_env, 8);

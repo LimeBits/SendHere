@@ -5,6 +5,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'theme.dart';
+
 /// Text input backed by a real macOS `NSTextView`.
 ///
 /// Flutter renders its own text field rather than a native control, so macOS
@@ -39,6 +41,8 @@ class NativeTextField extends StatefulWidget {
     this.height,
     this.onPasted,
     this.onFocused,
+    this.onRemoveComposeItem,
+    this.onEditComposeItem,
   });
 
   final ValueChanged<String> onChanged;
@@ -53,6 +57,12 @@ class NativeTextField extends StatefulWidget {
   /// outside Flutter's focus tree and reports this over its method channel;
   /// the mobile field watches its `FocusNode` instead.
   final VoidCallback? onFocused;
+
+  /// Pending attachments are drawn as chips inside the Flutter field on
+  /// Windows, Android and iOS. The macOS `NSTextView` draws them itself, so
+  /// these callbacks are unused there.
+  final ValueChanged<int>? onRemoveComposeItem;
+  final ValueChanged<int>? onEditComposeItem;
   final String initialText;
   final List<NativeComposeItem> composeItems;
 
@@ -104,6 +114,10 @@ class NativeTextFieldState extends State<NativeTextField> {
   void _handleMobileFocusChanged() {
     if (_mobileFocusNode.hasFocus) widget.onFocused?.call();
   }
+
+  /// Whether the Flutter field owns keyboard focus. Always false on macOS,
+  /// where the editor is an AppKit view outside Flutter's focus tree.
+  bool get hasFocus => _mobileFocusNode.hasFocus;
 
   Future<void> clear() async {
     developer.log('Clearing native text field', name: 'SendHere.Input');
@@ -207,10 +221,16 @@ class NativeTextFieldState extends State<NativeTextField> {
     }
     if (composeChanged) {
       developer.log('Updating native text field', name: 'SendHere.Input');
-      _mobileController.value = TextEditingValue(
-        text: widget.initialText,
-        selection: TextSelection.collapsed(offset: widget.initialText.length),
-      );
+      // Only replace the controller's value when the text really differs.
+      // Rebuilding from the parent can pass the same draft back while the
+      // user is mid-keystroke; assigning it anyway resets the selection to
+      // the end and cancels any IME composition in progress.
+      if (_mobileController.text != widget.initialText) {
+        _mobileController.value = TextEditingValue(
+          text: widget.initialText,
+          selection: TextSelection.collapsed(offset: widget.initialText.length),
+        );
+      }
       _setCompose();
     }
   }
@@ -251,14 +271,15 @@ class NativeTextFieldState extends State<NativeTextField> {
       );
     }
 
-    // iOS and Android do not host the macOS AppKit editor. Their standard
-    // Flutter input path provides IME, paste and the on-screen keyboard.
+    // iOS, Android and Windows do not host the macOS AppKit editor. Their
+    // standard Flutter input path provides IME, paste and the on-screen
+    // keyboard.
     //
     // The field takes its height from its content — one line at rest, one more
     // line per soft wrap, up to five, then it scrolls internally. It used to be
     // a fixed 42 pt `expands` box, so a wrapped second line stayed hidden and
     // the box never grew.
-    return TextField(
+    final field = TextField(
       controller: _mobileController,
       focusNode: _mobileFocusNode,
       minLines: 1,
@@ -303,6 +324,114 @@ class NativeTextFieldState extends State<NativeTextField> {
         }
       },
       onSubmitted: (value) => widget.onSubmitted(value),
+    );
+
+    if (widget.composeItems.isEmpty) return field;
+
+    // Queued attachments and text snippets. On macOS the native editor shows
+    // them inline; the Flutter field needs its own strip, otherwise files
+    // picked with ＋ are queued (the send key lights up) without ever being
+    // visible in the composer.
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 76),
+            child: SingleChildScrollView(
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (var index = 0;
+                      index < widget.composeItems.length;
+                      index++)
+                    _ComposeItemChip(
+                      item: widget.composeItems[index],
+                      onRemove: widget.onRemoveComposeItem == null
+                          ? null
+                          : () => widget.onRemoveComposeItem!(index),
+                      onTap: widget.composeItems[index].text != null &&
+                              widget.onEditComposeItem != null
+                          ? () => widget.onEditComposeItem!(index)
+                          : null,
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        field,
+      ],
+    );
+  }
+}
+
+/// A queued attachment or text snippet inside the Flutter composer.
+class _ComposeItemChip extends StatelessWidget {
+  const _ComposeItemChip({required this.item, this.onRemove, this.onTap});
+
+  final NativeComposeItem item;
+  final VoidCallback? onRemove;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final isFile = item.filePath != null;
+    final raw = isFile ? (item.fileName ?? item.filePath!) : item.text!;
+    final label = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return Material(
+      color: SendHereColors.card,
+      shape: const StadiumBorder(
+        side: BorderSide(color: SendHereColors.line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                isFile
+                    ? Icons.insert_drive_file_outlined
+                    : Icons.notes_rounded,
+                size: 13,
+                color: SendHereColors.sub,
+              ),
+              const SizedBox(width: 5),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 170),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    height: 1.2,
+                    color: SendHereColors.ink,
+                  ),
+                ),
+              ),
+              if (onRemove != null) ...[
+                const SizedBox(width: 2),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onRemove,
+                  child: const Padding(
+                    padding: EdgeInsets.all(2),
+                    child: Icon(Icons.close_rounded,
+                        size: 13, color: SendHereColors.sub),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

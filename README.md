@@ -40,6 +40,8 @@ flutter run -d macos
 
 ## 打包
 
+> **macOS 工具链固定用 Flutter 3.47.9（Dart 3.13.7）。** Flutter 3.50.3 / Dart 3.14.3 打出的 Intel（x86_64）包会在空闲 GC 扫栈时闪退（`EXC_BAD_ACCESS` 于 `StackFrameIterator::NextFrame`，`cr2=0xffffffffffffffa8`），arm64 不受影响；build 108 用 3.47.9 构建后 Intel 真机不再复现。
+
 macOS Release 构建：
 
 ```bash

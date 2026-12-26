@@ -2,12 +2,20 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 /// Selectable message text where a right-click selects the whole message
 /// before showing the context menu. A range the user picked by dragging (or
 /// double-clicking / keyboard) is kept if the right-click leaves it intact,
 /// so "drag to select part, right-click → Copy" still works.
+///
+/// The text lives in a [SelectionArea] over a plain [Text] rather than in a
+/// [SelectableText]. A [SelectableText] is a read-only text field in the
+/// semantics tree, and Flutter's macOS embedder aborts when such a node's
+/// value changes while an accessibility client is attached (see
+/// flutter/flutter#196761, fixed upstream after 3.50.4). A [SelectionArea]
+/// only exposes static text, so that crash path cannot be reached.
 class MessageText extends StatefulWidget {
   const MessageText(
     this.text, {
@@ -18,10 +26,10 @@ class MessageText extends StatefulWidget {
   });
   final String text;
 
-  /// Changing this token recreates the underlying selectable text, which is
-  /// how `SelectableText` drops a highlight left over from copy/paste. Used
-  /// when focus returns to the composer: a selection in an older message
-  /// should not stay painted while the user is typing a new one.
+  /// Changing this token recreates the selection area, which drops a
+  /// highlight left over from copy/paste. Used when focus returns to the
+  /// composer: a selection in an older message should not stay painted while
+  /// the user is typing a new one.
   final int clearSelectionToken;
 
   /// Called after a non-empty range of this message has been copied. The
@@ -36,22 +44,23 @@ class MessageText extends StatefulWidget {
 }
 
 class MessageTextState extends State<MessageText> {
-  static const _userRangeCauses = {
-    SelectionChangedCause.drag,
-    SelectionChangedCause.doubleTap,
-    SelectionChangedCause.keyboard,
-  };
-
   final _focusNode = FocusNode(debugLabel: 'MessageText');
-
-  TextSelection? _currentSelection;
-  TextSelection? _userRange;
-  TextSelection? _rangeAtRightClick;
-  bool _selectAllPending = false;
+  final _areaKey = GlobalKey<SelectionAreaState>();
+  OverlayEntry? _menuEntry;
   int _copyClearToken = 0;
+
+  /// Mirrors the region's selection; the region state keeps its selected
+  /// content behind a private delegate, so the public callback is the only
+  /// way to read it back.
+  String _selectedText = '';
+
+  /// Exposed so widget tests can assert what is currently highlighted.
+  @visibleForTesting
+  String get debugSelectedText => _selectedText;
 
   @override
   void dispose() {
+    _removeMenu();
     _focusNode.dispose();
     super.dispose();
   }
@@ -60,63 +69,71 @@ class MessageTextState extends State<MessageText> {
   void didUpdateWidget(covariant MessageText oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.clearSelectionToken != oldWidget.clearSelectionToken) {
-      // Let `SelectableText` run its own focus-loss cleanup as well as the
-      // keyed rebuild below. Some builds keep the highlight painted even
-      // after the widget is recreated with a collapsed selection.
+      _removeMenu();
+      _selectedText = '';
+      // The keyed rebuild below replaces the selection region with a clean
+      // one; unfocusing also drops the caret the old one left behind.
       _focusNode.unfocus();
-      _userRange = null;
-      _rangeAtRightClick = null;
-      _selectAllPending = false;
     }
   }
 
-  void _onSelectionChanged(
-      TextSelection selection, SelectionChangedCause? cause) {
-    _currentSelection = selection;
-    if (_userRangeCauses.contains(cause) && !selection.isCollapsed) {
-      _userRange = selection;
-    } else if (cause != null && cause != SelectionChangedCause.toolbar) {
-      _userRange = null;
+  void _removeMenu() {
+    final entry = _menuEntry;
+    if (entry == null) return;
+    _menuEntry = null;
+    if (entry.mounted) {
+      entry.remove();
     }
   }
 
-  Future<void> _copyRange(TextSelection selection) async {
-    if (selection.isCollapsed) return;
-    final start = selection.start.clamp(0, widget.text.length);
-    final end = selection.end.clamp(0, widget.text.length);
-    if (start == end) return;
-    await Clipboard.setData(
-      ClipboardData(text: widget.text.substring(start, end)),
-    );
+  SelectableRegionState? get _region =>
+      _areaKey.currentState?.selectableRegion;
+
+  Future<void> _copySelected() async {
+    final text = _selectedText;
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
     // Clear in the same frame as the copy: the user should not have to move
     // focus somewhere else to get rid of the blue highlight.
+    _removeMenu();
     _focusNode.unfocus();
     setState(() {
       _copyClearToken++;
-      _currentSelection = null;
-      _userRange = null;
-      _rangeAtRightClick = null;
-      _selectAllPending = false;
+      _selectedText = '';
     });
     widget.onCopied?.call();
   }
 
   void _copyShortcut() {
-    final selection = _currentSelection;
-    if (selection == null || selection.isCollapsed) return;
-    unawaited(_copyRange(selection));
+    if (_selectedText.isEmpty) return;
+    unawaited(_copySelected());
   }
 
-  void _onPointerDown(PointerDownEvent event) {
-    if (event.buttons & kSecondaryMouseButton == 0) return;
-    _rangeAtRightClick = _userRange;
-    _selectAllPending = true;
+  void _deleteMessage() {
+    _removeMenu();
+    widget.onDelete?.call();
+  }
+
+  /// Desktop right-click handler. [_RightClickRecognizer] claims the pointer
+  /// on the way down, so the selection region never replaces the highlighted
+  /// range with the word under the pointer nor opens its own toolbar.
+  void _handleRightClickDown(TapDownDetails details) {
+    final region = _region;
+    if (region == null) return;
+    _focusNode.requestFocus();
+    // Keep a range the user picked; otherwise select the whole message so
+    // the menu's "复制" copies everything. No cause is passed: that would make
+    // the region open its own toolbar on top of our panel.
+    if (_selectedText.isEmpty) {
+      region.selectAll();
+    }
+    _showDesktopMenu(details.globalPosition);
   }
 
   /// A single continuous menu, like the native selection toolbar it replaces:
   /// every entry is just a row inside one card, with a rounded hover fill.
-  Widget _menuPanel({required TextSelection selection}) {
+  Widget _menuPanel() {
     return Container(
       width: 178,
       padding: const EdgeInsets.all(4),
@@ -137,45 +154,65 @@ class MessageTextState extends State<MessageText> {
         children: [
           _ContextMenuItem(
             label: '复制',
-            onPressed: () => unawaited(_copyRange(selection)),
+            onPressed: () => unawaited(_copySelected()),
           ),
           const SizedBox(height: 4),
           _ContextMenuItem(
             label: '删除',
             destructive: true,
-            onPressed: () => widget.onDelete?.call(),
+            onPressed: _deleteMessage,
           ),
         ],
       ),
     );
   }
 
-  Widget _buildContextMenu(BuildContext context, EditableTextState state) {
-    if (_selectAllPending) {
-      _selectAllPending = false;
-      final current = state.textEditingValue.selection;
-      final keep = _rangeAtRightClick != null &&
-          current.start == _rangeAtRightClick!.start &&
-          current.end == _rangeAtRightClick!.end;
-      final length = state.textEditingValue.text.length;
-      if (!keep &&
-          length > 0 &&
-          !(current.start == 0 && current.end == length)) {
-        // Selection can't change during build; apply it right after. The
-        // toolbar rebuilds from the new selection so "Copy" copies everything.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!state.mounted) return;
-          state.userUpdateTextEditingValue(
-            state.textEditingValue.copyWith(
-              selection: TextSelection(baseOffset: 0, extentOffset: length),
+  /// Right-click menu for pointer platforms, anchored at the pointer. An
+  /// opaque barrier under the card closes the menu on the next click anywhere
+  /// else, like a native context menu.
+  void _showDesktopMenu(Offset globalPosition) {
+    _removeMenu();
+    final overlay = Overlay.of(context);
+    final entry = OverlayEntry(
+      builder: (overlayContext) {
+        const screenPadding = 8.0;
+        final topPadding =
+            MediaQuery.paddingOf(overlayContext).top + screenPadding;
+        final adjustment = Offset(screenPadding, topPadding);
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: (_) => _removeMenu(),
+              ),
             ),
-            SelectionChangedCause.toolbar,
-          );
-        });
-      }
-    }
-    final anchors = state.contextMenuAnchors;
-    final card = _menuPanel(selection: state.textEditingValue.selection);
+            Positioned.fill(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                    screenPadding, topPadding, screenPadding, screenPadding),
+                child: CustomSingleChildLayout(
+                  delegate: DesktopTextSelectionToolbarLayoutDelegate(
+                    anchor: globalPosition - adjustment,
+                  ),
+                  child: _menuPanel(),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    _menuEntry = entry;
+    overlay.insert(entry);
+  }
+
+  /// Touch platforms have no secondary click: a long press selects a word in
+  /// the selection region, which then asks for this panel itself.
+  Widget _buildLongPressMenu(
+      BuildContext context, SelectableRegionState region) {
+    final anchors = region.contextMenuAnchors;
+    final card = _menuPanel();
     final platform = Theme.of(context).platform;
 
     // Position the same card with the platform's own selection-toolbar
@@ -223,24 +260,60 @@ class MessageTextState extends State<MessageText> {
   }
 
   @override
-  Widget build(BuildContext context) => Listener(
-        onPointerDown: _onPointerDown,
-        child: CallbackShortcuts(
-          bindings: <ShortcutActivator, VoidCallback>{
-            const SingleActivator(LogicalKeyboardKey.keyC, meta: true):
-                _copyShortcut,
-            const SingleActivator(LogicalKeyboardKey.keyC, control: true):
-                _copyShortcut,
-          },
-          child: SelectableText(
-            widget.text,
-            key: ValueKey('${widget.clearSelectionToken}-$_copyClearToken'),
+  Widget build(BuildContext context) => CallbackShortcuts(
+        bindings: <ShortcutActivator, VoidCallback>{
+          const SingleActivator(LogicalKeyboardKey.keyC, meta: true):
+              _copyShortcut,
+          const SingleActivator(LogicalKeyboardKey.keyC, control: true):
+              _copyShortcut,
+        },
+        child: KeyedSubtree(
+          // A new key discards the old region together with its highlight.
+          key: ValueKey('${widget.clearSelectionToken}-$_copyClearToken'),
+          child: SelectionArea(
+            key: _areaKey,
             focusNode: _focusNode,
-            onSelectionChanged: _onSelectionChanged,
-            contextMenuBuilder: _buildContextMenu,
+            onSelectionChanged: (SelectedContent? content) {
+              _selectedText = content?.plainText ?? '';
+            },
+            contextMenuBuilder: _buildLongPressMenu,
+            child: RawGestureDetector(
+              gestures: <Type, GestureRecognizerFactory>{
+                _RightClickRecognizer: GestureRecognizerFactoryWithHandlers<
+                    _RightClickRecognizer>(
+                  () => _RightClickRecognizer(debugOwner: this),
+                  (_RightClickRecognizer instance) {
+                    instance.onSecondaryTapDown = _handleRightClickDown;
+                  },
+                ),
+              },
+              child: Text(widget.text),
+            ),
           ),
         ),
       );
+}
+
+/// Claims secondary-button presses for [MessageText] before the enclosing
+/// [SelectableRegion] can turn them into a word selection.
+class _RightClickRecognizer extends TapGestureRecognizer {
+  _RightClickRecognizer({super.debugOwner});
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) {
+    // Primary clicks and drags belong to the selection region.
+    if (event.buttons != kSecondaryMouseButton) return false;
+    return super.isPointerAllowed(event);
+  }
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    // Winning on the way down keeps the selection region out of the gesture
+    // entirely, including its press-timeout path that would otherwise select
+    // the word under the pointer and open its own toolbar.
+    resolve(GestureDisposition.accepted);
+  }
 }
 
 /// One row of the context menu. The rounded highlight follows the pointer,

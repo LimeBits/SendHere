@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:bonsoir/bonsoir.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'device_identity.dart';
 import 'device_name.dart';
 
 class NearbyDevice {
@@ -12,12 +13,16 @@ class NearbyDevice {
     required this.name,
     required this.address,
     required this.port,
+    this.machineId,
   });
 
   final String id;
   final String name;
   final String address;
   final int port;
+
+  /// Hardware fingerprint of the advertising machine (see [DeviceIdentity]).
+  final String? machineId;
 }
 
 /// Publishes this desktop and maintains the list of nearby SendHere desktops.
@@ -32,6 +37,7 @@ class NearbyDeviceService {
   StreamSubscription? _subscription;
   String? deviceId;
   String? deviceName;
+  String? machineId;
 
   Stream<List<NearbyDevice>> get devices => _devices.stream;
 
@@ -49,12 +55,18 @@ class NearbyDeviceService {
       await preferences.setString('sendhere-device-id', deviceId!);
     }
     deviceName = await DeviceName.current();
+    machineId = await DeviceIdentity.machineId();
 
     final service = BonsoirService(
       name: deviceName!,
       type: serviceType,
       port: port,
-      attributes: {'v': '1', 'id': deviceId!, 'name': deviceName!},
+      attributes: {
+        'v': '1',
+        'id': deviceId!,
+        'name': deviceName!,
+        if (machineId != null) 'hw': machineId!,
+      },
     );
     _broadcast = BonsoirBroadcast(service: service, printLogs: false);
     await _broadcast!.initialize();
@@ -90,6 +102,7 @@ class NearbyDeviceService {
         name: service.attributes['name'] ?? service.name,
         address: address,
         port: service.port,
+        machineId: service.attributes['hw'],
       );
       _devices.add(
           _known.values.toList()..sort((a, b) => a.name.compareTo(b.name)));
@@ -108,6 +121,7 @@ class NearbyDeviceService {
     _discovery = null;
     await _broadcast?.stop();
     _broadcast = null;
+    machineId = null;
     _known.clear();
   }
 

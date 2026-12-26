@@ -68,6 +68,23 @@ class MessageHistory {
     await _save();
   }
 
+  /// Moves stored messages from one peer id to another. Used when a machine
+  /// comes back under a fresh install-scoped id and its two conversations are
+  /// merged into one.
+  Future<void> rekeyDevice(String fromId, String toId) async {
+    var changed = false;
+    for (var i = 0; i < _items.length; i++) {
+      if (_items[i].deviceId == fromId) {
+        _items[i] = _items[i].copyWithDeviceId(toId);
+        changed = true;
+      }
+    }
+    if (changed) {
+      _trim(toId);
+      await _save();
+    }
+  }
+
   Future<void> removeDevice(String deviceId) async {
     _items.removeWhere((item) => item.deviceId == deviceId);
     await _save();

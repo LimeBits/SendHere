@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'device_identity.dart';
 import 'device_name.dart';
 import 'diagnostics_sheet.dart';
 import 'launch_log.dart';
@@ -22,6 +23,7 @@ import 'nearby_device_service.dart';
 import 'native_text_field.dart';
 import 'message_history.dart';
 import 'outbox.dart';
+import 'peer_dedupe.dart';
 import 'theme.dart';
 import 'transfer_event.dart';
 import 'update_checker.dart';
@@ -447,6 +449,7 @@ class _SendHereHomeState extends State<SendHereHome>
   final _discoveredComputerIds = <String>{};
   String? _address;
   String? _tailscaleAddress;
+  String? _machineId;
   bool _qrUseTailscale = false;
   String? _error;
   String? _selectedPeerId;
@@ -468,6 +471,7 @@ class _SendHereHomeState extends State<SendHereHome>
   final _qrUrl = ValueNotifier<String?>(null);
   AppLifecycleState _lifecycleState = AppLifecycleState.resumed;
   final _unreadCounts = <String, int>{};
+  bool _unreadCountsChanged = false;
   String? _notificationPermission;
 
   int get _unreadCount =>
@@ -841,17 +845,22 @@ class _SendHereHomeState extends State<SendHereHome>
       ..addAll(_outbox.items.map(_eventForOutbox))
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     await _loadRecentDevices();
+    _machineId = await DeviceIdentity.machineId();
+    LaunchLog.mark('identity: machine=${_machineId ?? 'unavailable'}');
     final preferences = await SharedPreferences.getInstance();
     final rawUnreadCounts = preferences.getString(_unreadCountsKey);
-    if (rawUnreadCounts == null) return;
-    try {
-      final decoded = jsonDecode(rawUnreadCounts) as Map<String, dynamic>;
-      _unreadCounts.addAll(decoded.map(
-        (deviceId, count) => MapEntry(deviceId, (count as num).toInt()),
-      ));
-    } catch (_) {
-      // A malformed unread cache must never prevent SendHere from starting.
+    if (rawUnreadCounts != null) {
+      try {
+        final decoded = jsonDecode(rawUnreadCounts) as Map<String, dynamic>;
+        _unreadCounts.addAll(decoded.map(
+          (deviceId, count) => MapEntry(deviceId, (count as num).toInt()),
+        ));
+      } catch (_) {
+        // A malformed unread cache must never prevent SendHere from starting.
+      }
     }
+    // After the unread cache is in memory so a merged record carries its badge.
+    await _mergeOfflineDuplicates();
   }
 
   Future<void> _loadRecentDevices() async {
@@ -879,6 +888,128 @@ class _SendHereHomeState extends State<SendHereHome>
         _recentDevicesKey,
         jsonEncode(
             _connectedPeers.values.map((device) => device.toJson()).toList()));
+  }
+
+  PeerFingerprint _peerFingerprint(_PeerDevice peer) => PeerFingerprint(
+        id: peer.id,
+        name: peer.name,
+        online: peer.online,
+        // Browser sessions report an agent; native computers do not.
+        isComputer: peer.agent == null,
+        machineId: peer.machineId,
+        tailscaleAddress: peer.tailscaleAddress,
+      );
+
+  /// Collapses offline records that belong to the same physical machine as
+  /// [liveId] into it, so a machine that came back under a fresh device id
+  /// shows one conversation instead of an online duplicate next to its old
+  /// offline history.
+  Future<void> _mergeDuplicatePeers(String liveId) async {
+    final live = _connectedPeers[liveId];
+    if (live == null) return;
+    final livePrint = _peerFingerprint(live);
+    final staleIds = _connectedPeers.values
+        .where((peer) => isLikelySameMachine(_peerFingerprint(peer), livePrint))
+        .map((peer) => peer.id)
+        .toList(growable: false);
+    if (staleIds.isEmpty) return;
+    var merged = false;
+    for (final staleId in staleIds) {
+      merged = await _mergePeerRecord(staleId, liveId) || merged;
+    }
+    if (merged) await _persistMergedPeers();
+  }
+
+  /// Startup pass. Every record loaded from the previous session is offline,
+  /// so only strong evidence is trusted here: a shared hardware fingerprint
+  /// or the same remembered Tailscale address. The newest record wins.
+  Future<void> _mergeOfflineDuplicates() async {
+    final groups = <String, List<_PeerDevice>>{};
+    for (final peer in _connectedPeers.values) {
+      final hw = peer.machineId;
+      if (hw != null) {
+        groups.putIfAbsent('hw:$hw', () => []).add(peer);
+      }
+      final ts = peer.tailscaleAddress;
+      if (ts != null) {
+        groups.putIfAbsent('ts:$ts', () => []).add(peer);
+      }
+    }
+    final staleToLive = <String, String>{};
+    for (final group in groups.values) {
+      if (group.length < 2) continue;
+      final sorted = List<_PeerDevice>.from(group)
+        ..sort((a, b) => b.lastSeenAt.compareTo(a.lastSeenAt));
+      final live = sorted.first;
+      for (final stale in sorted.skip(1)) {
+        staleToLive[stale.id] = live.id;
+      }
+    }
+    var merged = false;
+    for (final entry in staleToLive.entries) {
+      if (!_connectedPeers.containsKey(entry.key) ||
+          !_connectedPeers.containsKey(entry.value)) {
+        continue;
+      }
+      merged = await _mergePeerRecord(entry.key, entry.value) || merged;
+    }
+    if (merged) await _persistMergedPeers();
+  }
+
+  /// Moves everything the user can see about [staleId] onto [liveId]: chat
+  /// history, queued sends, unread badge, draft, pending attachments and the
+  /// active selection. Returns false when either record is already gone.
+  Future<bool> _mergePeerRecord(String staleId, String liveId) async {
+    final stale = _connectedPeers[staleId];
+    final live = _connectedPeers[liveId];
+    if (stale == null || live == null || staleId == liveId) return false;
+    if (stale.online) return false;
+    LaunchLog.mark(
+        'peers: merge stale $staleId (${stale.name}) into $liveId (${live.name})');
+    _connectedPeers.remove(staleId);
+    // Keep the useful bits of the old record when the new one lacks them.
+    _connectedPeers[liveId] = live.copyWith(
+      tailscaleAddress: live.tailscaleAddress ?? stale.tailscaleAddress,
+      port: live.port ?? stale.port,
+      machineId: live.machineId ?? stale.machineId,
+    );
+    for (var i = 0; i < _events.length; i++) {
+      if (_events[i].deviceId == staleId) {
+        _events[i] = _events[i].copyWithDeviceId(liveId);
+      }
+    }
+    final draft = _drafts.remove(staleId);
+    if (draft != null &&
+        draft.isNotEmpty &&
+        (_drafts[liveId] == null || _drafts[liveId]!.isEmpty)) {
+      _drafts[liveId] = draft;
+    }
+    final pending = _pendingItems.remove(staleId);
+    if (pending != null && pending.isNotEmpty) {
+      _pendingItems.putIfAbsent(liveId, () => []).addAll(pending);
+    }
+    _connectingPeerIds.remove(staleId);
+    _sendingOutboxDeviceIds.remove(staleId);
+    final staleUnread = _unreadCounts.remove(staleId);
+    if (staleUnread != null && staleUnread > 0) {
+      _unreadCounts.update(liveId, (count) => count + staleUnread,
+          ifAbsent: () => staleUnread);
+      _unreadCountsChanged = true;
+    }
+    if (_selectedPeerId == staleId) _selectedPeerId = liveId;
+    await _history.rekeyDevice(staleId, liveId);
+    await _outbox.rekeyDevice(staleId, liveId);
+    return true;
+  }
+
+  Future<void> _persistMergedPeers() async {
+    if (mounted) setState(() {});
+    if (_unreadCountsChanged) {
+      _unreadCountsChanged = false;
+      await _saveUnreadCounts();
+      await _updateNotificationBadge();
+    }
+    await _saveRecentDevices();
   }
 
   Future<void> _startServer() {
@@ -912,6 +1043,9 @@ class _SendHereHomeState extends State<SendHereHome>
       _subscription = server.events.listen((incoming) {
         final event = incoming.withoutUnkeptSentCopy();
         if (!mounted) return;
+        final connectedId = event.type == TransferEventType.clientConnected
+            ? event.deviceId
+            : null;
         final shouldCollapsePhoneQr = _phoneQrExpanded &&
             event.type == TransferEventType.clientConnected &&
             !event.isComputerPeer;
@@ -940,6 +1074,7 @@ class _SendHereHomeState extends State<SendHereHome>
                   tailscaleAddress:
                       event.peerTailscaleAddress ?? previous?.tailscaleAddress,
                   port: event.peerPort ?? previous?.port,
+                  machineId: event.peerMachineId ?? previous?.machineId,
                   transport: event.isComputerPeer
                       ? server.peerTransport(deviceId)
                       : null,
@@ -975,6 +1110,9 @@ class _SendHereHomeState extends State<SendHereHome>
           }
         });
         _saveRecentDevices();
+        if (connectedId != null) {
+          unawaited(_mergeDuplicatePeers(connectedId));
+        }
         unawaited(_history.record(event));
         if (event.type == TransferEventType.text ||
             event.type == TransferEventType.file) {
@@ -1000,6 +1138,7 @@ class _SendHereHomeState extends State<SendHereHome>
           address: addresses.isEmpty ? null : addresses.first,
           tailscaleAddress: tailscale.isEmpty ? null : tailscale.first,
           deviceId: localDeviceId,
+          machineId: _machineId,
         );
       }
       if (mounted) {
@@ -1119,6 +1258,7 @@ class _SendHereHomeState extends State<SendHereHome>
                 online: onlineNow,
                 lastSeenAt: DateTime.now(),
                 transport: onlineNow ? _server?.peerTransport(device.id) : null,
+                machineId: device.machineId,
               )
             // Merge rather than replace: a fresh _PeerDevice would silently
             // drop the remembered tailscaleAddress/port, which the Tailscale
@@ -1130,6 +1270,7 @@ class _SendHereHomeState extends State<SendHereHome>
                 lastSeenAt: DateTime.now(),
                 transport: onlineNow ? _server?.peerTransport(device.id) : null,
                 clearTransport: !onlineNow,
+                machineId: device.machineId,
               );
         if (existing == null && _selectedPeerId == null) {
           _selectedPeerId = device.id;
@@ -1137,6 +1278,9 @@ class _SendHereHomeState extends State<SendHereHome>
       }
     });
     _saveRecentDevices();
+    for (final device in devices) {
+      await _mergeDuplicatePeers(device.id);
+    }
 
     // A transient mDNS loss must not close an established peer socket. The
     // socket's onDone callback publishes the actual offline transition.
@@ -1178,6 +1322,7 @@ class _SendHereHomeState extends State<SendHereHome>
         address: device.address,
         peerPort: device.port,
         localDeviceId: _nearby.deviceId!,
+        localMachineId: _machineId,
       );
       if (mounted) {
         setState(() {
@@ -1189,7 +1334,8 @@ class _SendHereHomeState extends State<SendHereHome>
             // displayed transport after one succeeds.
             _connectedPeers[device.id] = existing.copyWith(
                 online: server.hasDevice(device.id),
-                transport: server.peerTransport(device.id));
+                transport: server.peerTransport(device.id),
+                machineId: device.machineId);
           }
           _selectedPeerId ??= device.id;
         });
@@ -1316,6 +1462,7 @@ class _SendHereHomeState extends State<SendHereHome>
         address: address,
         tailscaleAddress: tailscaleAddress,
         deviceId: localDeviceId,
+        machineId: _machineId,
       );
     }
     setState(() {
@@ -1422,6 +1569,7 @@ class _SendHereHomeState extends State<SendHereHome>
         address: address,
         peerPort: port,
         localDeviceId: localDeviceId,
+        localMachineId: _machineId,
       );
     } catch (error) {
       return '连接失败：$error';
@@ -2561,11 +2709,16 @@ class _PeerDevice {
     this.port,
     this.transport,
     this.agent,
+    this.machineId,
   });
   final String id;
   final String name;
   final bool online;
   final DateTime lastSeenAt;
+
+  /// Hardware fingerprint of the machine behind this record (see
+  /// [DeviceIdentity]); survives a reinstall that changes [id].
+  final String? machineId;
 
   /// For a browser session, which browser it runs in ("Safari", "微信",
   /// "App"). Shown on the status line as "在线 · Safari". Null for native
@@ -2593,6 +2746,7 @@ class _PeerDevice {
     PeerTransport? transport,
     bool clearTransport = false,
     String? agent,
+    String? machineId,
   }) =>
       _PeerDevice(
         id: id,
@@ -2603,6 +2757,7 @@ class _PeerDevice {
         port: port ?? this.port,
         transport: clearTransport ? null : (transport ?? this.transport),
         agent: agent ?? this.agent,
+        machineId: machineId ?? this.machineId,
       );
 
   Map<String, dynamic> toJson() => {
@@ -2612,6 +2767,7 @@ class _PeerDevice {
         if (tailscaleAddress != null) 'tailscaleAddress': tailscaleAddress,
         if (port != null) 'port': port,
         if (agent != null) 'agent': agent,
+        if (machineId != null) 'machineId': machineId,
       };
 
   factory _PeerDevice.fromJson(Map<String, dynamic> json) => _PeerDevice(
@@ -2623,6 +2779,7 @@ class _PeerDevice {
         tailscaleAddress: json['tailscaleAddress'] as String?,
         port: json['port'] as int?,
         agent: json['agent'] as String?,
+        machineId: json['machineId'] as String?,
       );
 }
 

@@ -24,6 +24,7 @@ class TransferEvent {
     this.isComputerPeer = false,
     this.peerTailscaleAddress,
     this.peerPort,
+    this.peerMachineId,
   });
 
   final TransferEventType type;
@@ -50,6 +51,34 @@ class TransferEvent {
   /// remembered so the two computers can reconnect when not on the same LAN.
   final String? peerTailscaleAddress;
   final int? peerPort;
+
+  /// Hardware fingerprint the computer peer advertised in its identify message.
+  final String? peerMachineId;
+
+  /// Same event attributed to another peer record. Used when a machine that
+  /// changed its install-scoped device id is merged back into its old
+  /// conversation.
+  TransferEvent copyWithDeviceId(String deviceId) => TransferEvent(
+        type: type,
+        createdAt: createdAt,
+        direction: direction,
+        clientName: clientName,
+        clientAgent: clientAgent,
+        deviceId: deviceId,
+        text: text,
+        fileName: fileName,
+        fileSize: fileSize,
+        downloadPath: downloadPath,
+        localPath: localPath,
+        transferId: transferId,
+        fileStatus: fileStatus,
+        bytesTransferred: bytesTransferred,
+        errorMessage: errorMessage,
+        isComputerPeer: isComputerPeer,
+        peerTailscaleAddress: peerTailscaleAddress,
+        peerPort: peerPort,
+        peerMachineId: peerMachineId,
+      );
 
   /// A sent non-image file keeps no app copy once it is delivered, so its
   /// completed event drops the local path. Images keep their copy for
@@ -80,6 +109,7 @@ class TransferEvent {
       isComputerPeer: isComputerPeer,
       peerTailscaleAddress: peerTailscaleAddress,
       peerPort: peerPort,
+      peerMachineId: peerMachineId,
     );
   }
 }

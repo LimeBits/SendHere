@@ -34,9 +34,10 @@ class OutboxItem {
 
   bool get isFile => type == TransferEventType.file;
 
-  OutboxItem copyWith({FileTransferStatus? status}) => OutboxItem(
+  OutboxItem copyWith({FileTransferStatus? status, String? deviceId}) =>
+      OutboxItem(
         id: id,
-        deviceId: deviceId,
+        deviceId: deviceId ?? this.deviceId,
         deviceName: deviceName,
         createdAt: createdAt,
         type: type,
@@ -102,6 +103,19 @@ class Outbox {
   Future<void> remove(String id) async {
     _items.removeWhere((item) => item.id == id);
     await _save();
+  }
+
+  /// Moves queued sends from a stale peer record onto the record that now
+  /// represents the same machine, so they are delivered when it connects.
+  Future<void> rekeyDevice(String fromId, String toId) async {
+    var changed = false;
+    for (var i = 0; i < _items.length; i++) {
+      if (_items[i].deviceId == fromId) {
+        _items[i] = _items[i].copyWith(deviceId: toId);
+        changed = true;
+      }
+    }
+    if (changed) await _save();
   }
 
   Future<List<OutboxItem>> removeForDevice(String deviceId) async {

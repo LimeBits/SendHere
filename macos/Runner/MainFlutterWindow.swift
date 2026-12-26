@@ -1,5 +1,6 @@
 import Cocoa
 import FlutterMacOS
+import IOKit
 
 /// The visual highlight should never steal a drop from the native composer.
 private final class DropHighlightView: NSView {
@@ -435,11 +436,16 @@ class MainFlutterWindow: NSWindow {
     let deviceNameChannel = FlutterMethodChannel(
       name: "sendhere/device_name", binaryMessenger: flutterViewController.engine.binaryMessenger)
     deviceNameChannel.setMethodCallHandler { call, result in
-      guard call.method == "get" else {
+      switch call.method {
+      case "get":
+        result(Host.current().localizedName)
+      case "machineId":
+        // Stable hardware UUID: peers use it to recognise this Mac after a
+        // reinstall or bundle-id change hands the app a new device id.
+        result(Self.hardwareUUID())
+      default:
         result(FlutterMethodNotImplemented)
-        return
       }
-      result(Host.current().localizedName)
     }
 
     notificationChannel = FlutterMethodChannel(
@@ -508,5 +514,16 @@ class MainFlutterWindow: NSWindow {
     StatusBarController.shared.install()
 
     super.awakeFromNib()
+  }
+
+  /// Hardware UUID of this Mac (IOPlatformUUID), or nil when unavailable.
+  private static func hardwareUUID() -> String? {
+    let service = IOServiceGetMatchingService(
+      kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+    guard service != 0 else { return nil }
+    defer { IOObjectRelease(service) }
+    let property = IORegistryEntryCreateCFProperty(
+      service, kIOPlatformUUIDKey as CFString, kCFAllocatorDefault, 0)
+    return property?.takeRetainedValue() as? String
   }
 }

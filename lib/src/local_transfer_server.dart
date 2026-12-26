@@ -66,6 +66,7 @@ class LocalTransferServer {
   String? _localAddress;
   String? _localTailscaleAddress;
   String? _localDeviceId;
+  String? _localMachineId;
 
   HttpServer? _server;
   String _token = _newToken();
@@ -315,6 +316,7 @@ class LocalTransferServer {
           'token': token,
           'name': deviceName,
           if (_localDeviceId != null) 'id': _localDeviceId,
+          if (_localMachineId != null) 'hw': _localMachineId,
           if (_localTailscaleAddress != null)
             'tailscaleAddress': _localTailscaleAddress,
         }),
@@ -441,6 +443,7 @@ class LocalTransferServer {
     required String address,
     required int peerPort,
     required String localDeviceId,
+    String? localMachineId,
   }) async {
     final isUpgrade = hasPeer(deviceId) &&
         _peerTransports[deviceId] == PeerTransport.tailscale &&
@@ -510,6 +513,7 @@ class LocalTransferServer {
         'type': 'identify',
         'name': this.deviceName,
         'id': localDeviceId,
+        if (localMachineId != null) 'hw': localMachineId,
         'peer': true,
         'address': callbackAddress,
         'tailscaleAddress': _localTailscaleAddress,
@@ -542,15 +546,18 @@ class LocalTransferServer {
     required String? address,
     required String deviceId,
     String? tailscaleAddress,
+    String? machineId,
   }) {
     _localAddress = address;
     _localDeviceId = deviceId;
     _localTailscaleAddress = tailscaleAddress;
+    _localMachineId = machineId;
   }
 
   /// Probes a SendHere instance at [address]:[port] (LAN or Tailscale) and
   /// returns its device name and ID, or null when nothing answers.
-  static Future<({String name, String? id})?> probe(String address, int port,
+  static Future<({String name, String? id, String? hw})?> probe(
+      String address, int port,
       {Duration timeout = const Duration(seconds: 4)}) async {
     final client = HttpClient()..connectionTimeout = timeout;
     try {
@@ -578,7 +585,7 @@ class LocalTransferServer {
           as Map<String, dynamic>;
       final name = body['name'] as String?;
       if (name == null) return null;
-      return (name: name, id: body['id'] as String?);
+      return (name: name, id: body['id'] as String?, hw: body['hw'] as String?);
     } catch (_) {
       return null;
     } finally {
@@ -940,6 +947,7 @@ class LocalTransferServer {
         if (data['type'] == 'identify' && data['name'] is String) {
           final identifiedName = data['name'] as String;
           final identifiedId = data['id'] as String?;
+          final identifiedHw = data['hw'] as String?;
           // Browsers report which browser they are; native peers do not.
           final identifiedAgent = data['agent'] as String?;
           final peer = data['peer'] == true && identifiedId != null;
@@ -1012,7 +1020,8 @@ class LocalTransferServer {
                     peer && tailscale != null && isTailscaleIpv4(tailscale)
                         ? tailscale
                         : null,
-                peerPort: peer ? peerPort : null));
+                peerPort: peer ? peerPort : null,
+                peerMachineId: peer ? identifiedHw : null));
           }
         } else if (data['type'] == 'peer_text' && _clientIds[socket] != null) {
           _events.add(TransferEvent(

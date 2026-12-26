@@ -3164,12 +3164,18 @@ class _RemoteAddCardState extends State<_RemoteAddCard> {
                 style: TextStyle(fontSize: 11, color: SendHereColors.sub)),
             const SizedBox(width: 6),
             Expanded(
-              child: SelectableText(address,
-                  maxLines: 1,
-                  style: const TextStyle(
-                      fontSize: 11,
-                      fontFamily: 'Menlo',
-                      color: SendHereColors.ink)),
+              // Copyable, but a SelectionArea rather than a SelectableText:
+              // the latter is a read-only text field node, which the macOS
+              // embedder aborts on when its value changes while an
+              // accessibility client is attached (flutter/flutter#196761).
+              child: SelectionArea(
+                child: Text(address,
+                    maxLines: 1,
+                    style: const TextStyle(
+                        fontSize: 11,
+                        fontFamily: 'Menlo',
+                        color: SendHereColors.ink)),
+              ),
             ),
           ]),
         ],
@@ -4454,8 +4460,8 @@ class _ConversationPanelState extends State<_ConversationPanel> {
   bool _draftHasText = false;
   double _composeHeight = _minimumComposeHeight;
 
-  /// Bumped whenever the composer takes focus back. The key change makes
-  /// `SelectableText` in the bubbles rebuild without its old selection, so a
+  /// Bumped whenever the composer takes focus back. The key change rebuilds
+  /// the `SelectionArea` in the bubbles without their old selection, so a
   /// copied message doesn't stay highlighted while a new one is typed.
   int _messageSelectionToken = 0;
   bool _copiedToastVisible = false;
@@ -4537,9 +4543,10 @@ class _ConversationPanelState extends State<_ConversationPanel> {
 
   void _clearMessageSelection() {
     if (!mounted) return;
-    // A `SelectableText` clears its own selection when its Flutter focus node
-    // loses focus. The macOS editor is an AppKit view outside that focus tree,
-    // so explicitly drop Flutter focus as well as rebuilding the bubbles.
+    // The bubbles rebuild their `SelectionArea` when this token bumps, which
+    // drops the highlight. Unfocusing also releases the region's focus: the
+    // macOS editor is an AppKit view outside that focus tree, so Flutter focus
+    // would otherwise stay where the message was.
     //
     // Never unfocus the composer itself: on Windows, Android and iOS the
     // composer is a Flutter TextField, and it becomes the primary focus the

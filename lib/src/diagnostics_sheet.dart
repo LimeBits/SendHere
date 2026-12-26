@@ -254,17 +254,22 @@ class _DiagnosticsSheetState extends State<_DiagnosticsSheet> {
           controller: _scroll,
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
           // Selectable so a single suspicious line can be picked out without
-          // copying the whole trail.
-          child: SelectableText(
-            log.trim().isEmpty ? '(暂无日志)' : log.trimRight(),
-            style: const TextStyle(
-              fontSize: 11,
-              height: 1.5,
-              // Menlo on iOS, the platform monospace on Android; both resolve
-              // before the generic family is needed.
-              fontFamily: 'monospace',
-              fontFamilyFallback: ['Menlo', 'Roboto Mono'],
-              color: SendHereColors.ink,
+          // copying the whole trail. A SelectionArea over a plain Text keeps
+          // that without exposing a read-only text field node, which the
+          // macOS embedder aborts on when its value changes while an
+          // accessibility client is attached (flutter/flutter#196761).
+          child: SelectionArea(
+            child: Text(
+              log.trim().isEmpty ? '(暂无日志)' : log.trimRight(),
+              style: const TextStyle(
+                fontSize: 11,
+                height: 1.5,
+                // Menlo on iOS, the platform monospace on Android; both resolve
+                // before the generic family is needed.
+                fontFamily: 'monospace',
+                fontFamilyFallback: ['Menlo', 'Roboto Mono'],
+                color: SendHereColors.ink,
+              ),
             ),
           ),
         ),

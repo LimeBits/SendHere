@@ -23,6 +23,17 @@ dependencies:
   shared_preferences: ^2.3.2
   web_socket_channel: ^3.0.1
 
+# The 2.6.x releases of both *_foundation plugins replaced the platform
+# channel with direct Foundation FFI through package:objective_c. On macOS
+# that loads objective_c.framework and enters the Dart isolate from native
+# dispatch blocks; our Intel (x86_64) builds started crashing inside Dart VM
+# idle-GC stack walking (StackFrameIterator::NextFrame) right after
+# shared_preferences_foundation 2.6.2 landed. Stay on the last platform-channel
+# releases until the upstream FFI path is proven stable.
+dependency_overrides:
+  shared_preferences_foundation: 2.5.7
+  path_provider_foundation: 2.5.1
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

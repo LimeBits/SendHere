@@ -26,10 +26,11 @@ dependencies:
 # The 2.6.x releases of both *_foundation plugins replaced the platform
 # channel with direct Foundation FFI through package:objective_c. On macOS
 # that loads objective_c.framework and enters the Dart isolate from native
-# dispatch blocks; our Intel (x86_64) builds started crashing inside Dart VM
-# idle-GC stack walking (StackFrameIterator::NextFrame) right after
-# shared_preferences_foundation 2.6.2 landed. Stay on the last platform-channel
-# releases until the upstream FFI path is proven stable.
+# dispatch blocks. That was first suspected in the Intel (x86_64) idle-GC
+# crashes inside StackFrameIterator::NextFrame, but build 107 shipped without
+# objective_c and still crashed, so the real trigger is the Flutter 3.50.3 /
+# Dart 3.14.3 VM (see the toolchain note in README). Keep the platform-channel
+# releases pinned anyway until the FFI path has been re-validated on Intel.
 dependency_overrides:
   shared_preferences_foundation: 2.5.7
   path_provider_foundation: 2.5.1
